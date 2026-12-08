@@ -34,7 +34,11 @@ jobs:
        
       - name: Install dependencies
         run: |
+          # Add LLVM apt repository for clang-13
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
+          echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-13 main" | sudo tee /etc/apt/sources.list.d/llvm-toolchain-jammy-13.list
           sudo apt-get update
+          
           sudo apt-get install -y \
             git cmake make clang-13 lld-13 \
             flex bison autoconf automake libtool pkg-config \
@@ -45,8 +49,8 @@ jobs:
           
           # Install Rust
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          source "$HOME/.cargo/env"
           echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-          source $HOME/.cargo/env
           rustup target add aarch64-linux-android
           
           # Install Android NDK
@@ -67,7 +71,7 @@ jobs:
 
       - name: Build oneios-tool
         run: |
-          source $HOME/.cargo/env
+          source "$HOME/.cargo/env"
           cd tools/oneios-tool
           cargo build --release --bin oneios-tool
 
@@ -76,13 +80,13 @@ jobs:
           ONEIOS_OS_PROFILE: ${{ github.event.inputs.profile || 'ios-27.2.1-24B156' }}
           HOSTED_OUT: ${{ github.event.inputs.hosted_out || 's22plus' }}
         run: |
-          source $HOME/.cargo.env
+          source "$HOME/.cargo/env"
           export NDK=$HOME/android-sdk/ndk/28.2.13676358
           export ANDROID_NDK_ROOT=$NDK
           export ANDROID_NDK_HOME=$NDK
           export PATH=$PATH:$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
           
-          # Use oneios-tool directly
+          # Use oneios-tool directly with clang-13
           CC=clang-13 CXX=clang++-13 ./tools/oneios-tool/target/release/oneios-tool kernel hosted-build \
             --root . \
             --name ${{ github.event.inputs.hosted_out || 's22plus' }} \

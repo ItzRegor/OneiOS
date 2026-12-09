@@ -80,7 +80,7 @@ const NONE: &[&str] = &[];
 //     an environment variable a bridge reads;
 //   - the home device (the S24 Ultra) defaults pen=auto, encoder=auto, session-mode=takeover, ONEIOS_CPU_FAST_FIRST=1,
 //     and ONEIOS_CPU_PIN_CORE_CTL=1 (Boot11 A/B-proved 2026-12-06);
-//   - takeover: true allows session-mode=takeover on S23/S24/S25/S26 Snapdragon Galaxy flagships (docs/booter.md 2.9d);
+//   - takeover: true allows session-mode=takeover on S22+/S23/S24/S25/S26 Snapdragon Galaxy flagships (docs/booter.md 2.9d);
 //     explicit session-mode=hosted still opts out cleanly, and non-matching/unknown/Treble/Exynos rows keep hosted;
 //   - a value the docs mark unverified on that phone is not set (today's default is the conservative one) and is said
 //     here. Marks as in docs/s25.md: [F] read from the source named, [I] inferred, [U] unknown until a phone shows it.
@@ -99,11 +99,10 @@ static TABLE: [HostDevice; 11] = [
     // get this entry by their SoC (SM8650, the SoC's entry), which has no defaults either.
     // takeover: session-mode=takeover is allowed and default on S24 Ultra (docs/booter.md 2.9d; explicit
     // session-mode=hosted still overrides cleanly, and bench / --no-input runs stay hosted).
-    // config (2026-11-28, updated 2026-12-07): matches the owner's stable Boot 15k/15l S24 Ultra config (settled at
-    // 114-168% host CPU, case 30.2 C, SoC 37-57 C, 0 thermal bounces; vs issue #133 defaults at 740% CPU / 50.5 C case /
-    // 26 bounces): pen=auto, encoder=auto, session-mode=takeover, display-ack=send, gpu-level=hold,
-    // gpu-anim-hold-ms=1200, cpu-ui-hold-ms=250, sensors-hz=20, ram-session-reserve=2048M,
-    // thermal-cap-uclamp-max=448, thermal-cap-dwell-ms=120000, and the hosted 0115/0117/0122/0125/prox/baro boot-args.
+    // config (updated 2026-12-09): pen=auto, encoder=auto, session-mode=takeover, display-ack=send, gpu-level=deadline,
+    // gpu-anim-hold-ms=400, cpu-ui-hold-ms=100, sensors-hz=20, ram-session-reserve=2048M,
+    // thermal-cap-uclamp-max=896, thermal-cap-dwell-ms=30000, and the hosted 0115/0117/0122/0125/prox/baro boot-args.
+    // These are the active host-table values; the previous Boot 15k/15l tuning is superseded.
     // display=drm is intentionally not defaulted here because OneOS's oneios_switch.sh only stops SurfaceFlinger when
     // xnuhost.conf names display=drm. Every key can still be overridden by xnuhost.conf or CLI.
     // env (2026-12-06, Boot11 S24 Ultra A/B proof): ONEIOS_CPU_FAST_FIRST=1 + ONEIOS_CPU_PIN_CORE_CTL=1 dropped first

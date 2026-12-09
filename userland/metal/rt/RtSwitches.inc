@@ -116,6 +116,10 @@ __attribute__((constructor)) static void rtSwitches() {
     char args[1024] = {};
     size_t size = sizeof(args) - 1;
     const bool haveArgs = (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0);
+    if (haveArgs && bootWord(args, "oneios-vk-init=1")) setenv("ONEIOS_VK_INIT", "1", 1);
+    // Explicit A/B selector for Turnip: 1 forces the guest virtio-GPU DRM path; 0 keeps legacy NativeAdreno.
+    if (haveArgs && bootWord(args, "oneios-vk-virtgpu=1")) setenv("TU_DARWIN_VIRTGPU", "1", 1);
+    else if (haveArgs && bootWord(args, "oneios-vk-virtgpu=0")) setenv("TU_DARWIN_VIRTGPU", "0", 1);
     if (haveArgs && bootWord(args, "oneios-dont-care=1")) setenv("METAL2VULKAN_DONT_CARE_STORES", "1", 1);
     // The plug-in sets "high" later in the render server without overwriting: "default" set here first stays.
     if (haveArgs && bootWord(args, "oneios-queue-priority=0")) setenv("METAL2VULKAN_QUEUE_PRIORITY", "default", 1);

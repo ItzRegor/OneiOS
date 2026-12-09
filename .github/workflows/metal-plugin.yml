@@ -25,10 +25,12 @@ permissions:
   contents: read
 jobs:
   build:
-    # Use the separate macos-26 ARM64 pool to avoid repeated Xcode-27 runner-acquisition failures.
-    # Homebrew LLVM 21 supplies the arm64e/iOS 27-capable compiler; Xcode still supplies the iPhoneOS SDK and linker.
-    # The workflow already supports an SDK-26 fallback when the iOS 27 SDK image is unavailable.
-    runs-on: macos-26
+    # xcode-27 is the only standard hosted image with Xcode 27 and its iPhoneOS 27 SDK (macos-26 stops at
+    # Xcode 26.6); the plug-in is built for the iOS 27 guest, so the SDK-26 fallback below would link it against
+    # the wrong stubs. `macos-26` was never acquired in three dispatches (15 min each, runner_name empty),
+    # while xcode-27 acquired runners and produced the successful build on 2026-12-09. macOS arm64 capacity is
+    # still tight, but a label without Xcode 27 cannot produce this artifact whatever the queue does.
+    runs-on: xcode-27
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,7 +87,9 @@ jobs:
           brew install ninja glslang shaderc spirv-tools bison llvm uv
           # build_metal.rs invokes llvm-as by name while assembling the Metal RT fixtures.
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          echo "IOS_CLANG=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          # Do not set IOS_CLANG here: scripts/ios/env.sh defaults it to Xcode's Apple clang 21, which is the
+          # LLVM 21 compiler the plug-in is built and checked with. Homebrew's `llvm` is 23.1.6 now and pointing
+          # IOS_CLANG at it silently replaced the compiler (and the build record's clang) in the 2026-12-09 run.
       - name: Build dependencies for the pinned sources
         timeout-minutes: 15
         run: |

@@ -31,18 +31,22 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-       
+
       - name: Install dependencies
         run: |
-          # Install clang-11 for cctools-port compatibility (older version needed for old cctools-port)
+          # Install LLVM 18 for the pinned cctools-port ld64-956.6 toolchain
           sudo apt-get update
           sudo apt-get install -y \
-            git cmake make clang-11 lld-11 \
+            git cmake make \
             flex bison autoconf automake libtool pkg-config \
             python3 libdispatch-dev libblocksruntime-dev \
             libkqueue-dev libpthread-workqueue-dev \
             libssl-dev zlib1g-dev \
             tcsh bc cpio bash
+          wget -q https://apt.llvm.org/llvm.sh -O llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 18
+          clang-18 --version
           
           # Install Rust
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
@@ -83,8 +87,8 @@ jobs:
           export ANDROID_NDK_HOME=$NDK
           export PATH=$PATH:$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
           
-          # Use oneios-tool directly with clang-11 for host toolchain
-          CC=clang-11 CXX=clang++-11 ./tools/oneios-tool/target/release/oneios-tool kernel hosted-build \
+          # Use LLVM 18 consistently for the host toolchain
+          CC=clang-18 CXX=clang++-18 ./tools/oneios-tool/target/release/oneios-tool kernel hosted-build \
             --root . \
             --name ${{ github.event.inputs.hosted_out || 's22plus' }} \
             --profile ${{ github.event.inputs.profile || 'ios-27.2.1-24B156' }} \

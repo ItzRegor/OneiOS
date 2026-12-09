@@ -162,10 +162,8 @@ mod tests {
         assert_eq!(v["devices"][0]["tested"], true);
         assert_eq!(crate::host::TABLE.len(), v["devices"].as_array().unwrap().len());
         let devices = v["devices"].as_array().unwrap();
-        let s23 = devices
-            .iter()
-            .find(|d| d["name"] == "galaxy-s23")
-            .expect("the galaxy-s23 host row is in the manifest");
+        let s23 =
+            devices.iter().find(|d| d["name"] == "galaxy-s23").expect("the galaxy-s23 host row is in the manifest");
         assert_eq!(s23["models"][0], "SM-S911");
         assert_eq!(s23["socs"][0], "SM8550");
         assert_eq!(s23["takeover"], true);

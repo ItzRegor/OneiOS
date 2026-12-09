@@ -1387,28 +1387,26 @@ fn host_device() {
     assert!(off.gpu == Gpu::Auto && off.hw == HwSettings::default());
     let off = host_clear(off);
     // The S24 Ultra (the home device): Boot 15k/15l stable defaults (S Pen, hardware codecs, takeover session,
-    // display-ack=send, gpu-level=deadline, 400/100 ms animation/UI holds, sensors-hz=20, 2048M reserve, thermal cap + dwell,
-    // 0115/0117/0122/0125/prox/baro boot-args, and CPU placement env); an unknown phone: byte for byte today's config.
+    // display-ack=send, gpu-level=hold, anim/UI holds, sensors-hz=20, 2048M reserve, thermal uclamp cap + dwell,
+    // 0115/0117/0122/0125/prox/baro boot-args, and Boot11 CPU placement env); an unknown phone: byte for byte today's config.
     let mut s24 = off.clone();
     s24.pen = Pen::Auto;
     s24.encoder = Encoder::Auto;
     s24.session_mode = SessionMode::Takeover;
     s24.touch_exclusive = true;
     s24.display_ack_send = true;
-    s24.gpu_level = GpuLevel::Deadline;
-    s24.gpu_anim_hold_ms = 400;
-    s24.cpu_ui_hold_ms = 100;
+    s24.gpu_level = GpuLevel::Hold;
+    s24.gpu_anim_hold_ms = 1200;
+    s24.cpu_ui_hold_ms = 250;
     s24.sensors_hz = 20;
     s24.ram_session_reserve = 2048 << 20;
-    s24.thermal_cap_uclamp_max = Some(896);
-    s24.thermal_cap_dwell_ms = 30_000;
+    s24.thermal_cap_uclamp_max = Some(448);
+    s24.thermal_cap_dwell_ms = 120_000;
     s24.boot_args = format!(
-        "{} oneios-cpufreq-classes=0x3c8 oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=0 \
+        "{} oneios-cpufreq-classes=0x3c8 oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 \
          oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,\
-         com.apple.intelligenceflowd,com.apple.intelligenceplatformd,com.apple.analyticsd,com.apple.photoanalysisd,com.apple.suggestd,\
-         com.apple.siriknowledged,com.apple.spotlightknowledged,com.apple.triald,com.apple.tailspind oneios-cpufreq-boost=1 \
-         oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 \
-         oneios-prox=1 oneios-baro=1",
+         com.apple.intelligenceflowd,com.apple.intelligenceplatformd oneios-airfair-deadline=1 oneios-gpu-role=1 \
+         oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1",
         off.boot_args
     );
     let props = host_props(&dir, "s24u", "SM-S928B", "SM8650");
@@ -1421,9 +1419,9 @@ fn host_device() {
     ));
     assert!(
         c.host_line.contains(
-            "; defaults: pen=auto, encoder=auto, session-mode=takeover, display-ack=send, gpu-level=deadline, \
-             gpu-anim-hold-ms=400, cpu-ui-hold-ms=100, sensors-hz=20, ram-session-reserve=2048M, \
-             thermal-cap-uclamp-max=896, thermal-cap-dwell-ms=30000, boot-args-add=oneios-cpufreq-classes=0x3c8"
+            "; defaults: pen=auto, encoder=auto, session-mode=takeover, display-ack=send, gpu-level=hold, \
+             gpu-anim-hold-ms=1200, cpu-ui-hold-ms=250, sensors-hz=20, ram-session-reserve=2048M, \
+             thermal-cap-uclamp-max=448, thermal-cap-dwell-ms=120000, boot-args-add=oneios-cpufreq-classes=0x3c8"
         ),
         "{}",
         c.host_line
@@ -1439,7 +1437,7 @@ fn host_device() {
     let c = rig.finish(Some(&props), None, Some("thermal-cap-uclamp-max=512")).unwrap();
     assert_eq!(c.thermal_cap_uclamp_max, Some(512));
     assert!(
-        c.host_line.contains("thermal-cap-uclamp-max=896 not taken (the command line or the image set gives it)"),
+        c.host_line.contains("thermal-cap-uclamp-max=448 not taken (the command line or the image set gives it)"),
         "{}",
         c.host_line
     );
@@ -1493,7 +1491,7 @@ fn host_device() {
     assert_eq!(c.session_mode, SessionMode::Takeover);
     assert!(c.touch_exclusive);
     assert!(c.display_ack_send && c.gpu_level == GpuLevel::Deadline);
-    assert_eq!((c.gpu_anim_hold_ms, c.cpu_ui_hold_ms, c.sensors_hz), (0, 100, 20));
+    assert_eq!((c.gpu_anim_hold_ms, c.cpu_ui_hold_ms, c.sensors_hz), (0, 250, 20));
     assert_eq!(c.ram_session_reserve, 2048 << 20);
     assert_eq!((c.thermal_cap_uclamp_max, c.thermal_cap_dwell_ms), (Some(320), 120_000));
     assert!(c.clocks_top_oneui);
@@ -1857,7 +1855,7 @@ fn session_mode() {
     let pixel = host_props(&dir, "mode-pixel", "Pixel 11 Pro", "Tensor G5");
     let find = |name| bhw::host_find(name).map(Host);
 
-    // The table: Snapdragon Galaxy S22+/S23/S24/S25/S26 flagships allow and default to takeover; Exynos/midrange/Treble stay false.
+    // The table: Snapdragon Galaxy S23/S24/S25/S26 flagships allow and default to takeover; Exynos/midrange/Treble stay false.
     for e in bhw::host_table() {
         let want_takeover = matches!(
             e.name,
@@ -1868,7 +1866,6 @@ fn session_mode() {
                 | "galaxy-s26-ultra"
                 | "galaxy-s26"
                 | "galaxy-s23"
-                | "galaxy-s22-plus"
         );
         assert_eq!(e.takeover, want_takeover, "{}", e.name);
         assert_eq!(e.config.contains(&"session-mode=takeover"), want_takeover, "{}", e.name);
@@ -3394,7 +3391,7 @@ fn wifi_and_gpu_level_device_defaults() {
     assert_eq!(c.wifi, Wifi::Off);
     assert_eq!(c.gpu_level, GpuLevel::Deadline);
 
-    // 4. Galaxy S24 Ultra host row keeps Wifi::Auto and defaults to GpuLevel::Deadline; CLI still overrides.
+    // 4. Galaxy S24 Ultra host row keeps Wifi::Auto and defaults to GpuLevel::Hold (Boot 15k/15l); CLI still overrides.
     let dir = testdir("wifi-gpu-level-s24u");
     let img = image_set(&dir, "image");
     let root = dir.join("root");
@@ -3405,7 +3402,7 @@ fn wifi_and_gpu_level_device_defaults() {
     let props = host_props(&dir, "s24u", "SM-S928B", "SM8650");
     let s24 = rig.finish(Some(&props), None, None).unwrap();
     assert_eq!(s24.wifi, Wifi::Auto);
-    assert_eq!(s24.gpu_level, GpuLevel::Deadline);
+    assert_eq!(s24.gpu_level, GpuLevel::Hold);
     let s24_deadline = rig.finish(Some(&props), None, Some("gpu-level=deadline")).unwrap();
     assert_eq!(s24_deadline.gpu_level, GpuLevel::Deadline);
     let _ = fs::remove_dir_all(&dir);

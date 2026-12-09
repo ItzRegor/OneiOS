@@ -80,7 +80,7 @@ const NONE: &[&str] = &[];
 //     an environment variable a bridge reads;
 //   - the home device (the S24 Ultra) defaults pen=auto, encoder=auto, session-mode=takeover, ONEIOS_CPU_FAST_FIRST=1,
 //     and ONEIOS_CPU_PIN_CORE_CTL=1 (Boot11 A/B-proved 2026-12-06);
-//   - takeover: true allows session-mode=takeover on S22+/S23/S24/S25/S26 Snapdragon Galaxy flagships (docs/booter.md 2.9d);
+//   - takeover: true allows session-mode=takeover on S23/S24/S25/S26 Snapdragon Galaxy flagships (docs/booter.md 2.9d);
 //     explicit session-mode=hosted still opts out cleanly, and non-matching/unknown/Treble/Exynos rows keep hosted;
 //   - a value the docs mark unverified on that phone is not set (today's default is the conservative one) and is said
 //     here. Marks as in docs/s25.md: [F] read from the source named, [I] inferred, [U] unknown until a phone shows it.
@@ -99,10 +99,11 @@ static TABLE: [HostDevice; 11] = [
     // get this entry by their SoC (SM8650, the SoC's entry), which has no defaults either.
     // takeover: session-mode=takeover is allowed and default on S24 Ultra (docs/booter.md 2.9d; explicit
     // session-mode=hosted still overrides cleanly, and bench / --no-input runs stay hosted).
-    // config (updated 2026-12-09): pen=auto, encoder=auto, session-mode=takeover, display-ack=send, gpu-level=deadline,
-    // gpu-anim-hold-ms=400, cpu-ui-hold-ms=100, sensors-hz=20, ram-session-reserve=2048M,
-    // thermal-cap-uclamp-max=896, thermal-cap-dwell-ms=30000, and the hosted 0115/0117/0122/0125/prox/baro boot-args.
-    // These are the active host-table values; the previous Boot 15k/15l tuning is superseded.
+    // config (2026-11-28, updated 2026-12-07): matches the owner's stable Boot 15k/15l S24 Ultra config (settled at
+    // 114-168% host CPU, case 30.2 C, SoC 37-57 C, 0 thermal bounces; vs issue #133 defaults at 740% CPU / 50.5 C case /
+    // 26 bounces): pen=auto, encoder=auto, session-mode=takeover, display-ack=send, gpu-level=hold,
+    // gpu-anim-hold-ms=1200, cpu-ui-hold-ms=250, sensors-hz=20, ram-session-reserve=2048M,
+    // thermal-cap-uclamp-max=448, thermal-cap-dwell-ms=120000, and the hosted 0115/0117/0122/0125/prox/baro boot-args.
     // display=drm is intentionally not defaulted here because OneOS's oneios_switch.sh only stops SurfaceFlinger when
     // xnuhost.conf names display=drm. Every key can still be overridden by xnuhost.conf or CLI.
     // env (2026-12-06, Boot11 S24 Ultra A/B proof): ONEIOS_CPU_FAST_FIRST=1 + ONEIOS_CPU_PIN_CORE_CTL=1 dropped first
@@ -120,14 +121,14 @@ static TABLE: [HostDevice; 11] = [
             "encoder=auto",
             "session-mode=takeover",
             "display-ack=send",
-            "gpu-level=deadline",
-            "gpu-anim-hold-ms=400",
-            "cpu-ui-hold-ms=100",
+            "gpu-level=hold",
+            "gpu-anim-hold-ms=1200",
+            "cpu-ui-hold-ms=250",
             "sensors-hz=20",
             "ram-session-reserve=2048M",
-            "thermal-cap-uclamp-max=896",
-            "thermal-cap-dwell-ms=30000",
-            "boot-args-add=oneios-cpufreq-classes=0x3c8 oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=0 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd,com.apple.analyticsd,com.apple.photoanalysisd,com.apple.suggestd,com.apple.siriknowledged,com.apple.spotlightknowledged,com.apple.triald,com.apple.tailspind oneios-cpufreq-boost=1 oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1",
+            "thermal-cap-uclamp-max=448",
+            "thermal-cap-dwell-ms=120000",
+            "boot-args-add=oneios-cpufreq-classes=0x3c8 oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1",
         ],
         env: &["ONEIOS_CPU_FAST_FIRST=1", "ONEIOS_CPU_PIN_CORE_CTL=1"],
         takeover: true,
@@ -199,11 +200,11 @@ static TABLE: [HostDevice; 11] = [
             "session-mode=takeover",
             "display-ack=send",
             "gpu-level=deadline",
-            "cpu-ui-hold-ms=100",
+            "cpu-ui-hold-ms=250",
             "sensors-hz=20",
             "ram-session-reserve=2048M",
             "thermal-cap-uclamp-max=320",
-            "thermal-cap-dwell-ms=30000",
+            "thermal-cap-dwell-ms=120000",
         "clocks-top=oneui",
         ],
         env: &[
@@ -241,13 +242,13 @@ static TABLE: [HostDevice; 11] = [
             "encoder=auto",
             "session-mode=takeover",
             "display-ack=send",
-            "gpu-level=deadline",
-            "gpu-anim-hold-ms=400",
-            "cpu-ui-hold-ms=100",
+            "gpu-level=hold",
+            "gpu-anim-hold-ms=1200",
+            "cpu-ui-hold-ms=250",
             "sensors-hz=20",
             "ram-session-reserve=2048M",
-            "thermal-cap-uclamp-max=896",
-            "thermal-cap-dwell-ms=30000",
+            "thermal-cap-uclamp-max=448",
+            "thermal-cap-dwell-ms=120000",
         ],
         env: &[
             "ONEIOS_THERMAL_SOC_TRIPS=1",
@@ -288,13 +289,13 @@ static TABLE: [HostDevice; 11] = [
             "encoder=auto",
             "session-mode=takeover",
             "display-ack=send",
-            "gpu-level=deadline",
-            "gpu-anim-hold-ms=400",
-            "cpu-ui-hold-ms=100",
+            "gpu-level=hold",
+            "gpu-anim-hold-ms=1200",
+            "cpu-ui-hold-ms=250",
             "sensors-hz=20",
             "ram-session-reserve=2048M",
-            "thermal-cap-uclamp-max=896",
-            "thermal-cap-dwell-ms=30000",
+            "thermal-cap-uclamp-max=448",
+            "thermal-cap-dwell-ms=120000",
         ],
         env: &[
             "ONEIOS_THERMAL_SOC_TRIPS=1",
@@ -329,13 +330,13 @@ static TABLE: [HostDevice; 11] = [
             "encoder=auto",
             "session-mode=takeover",
             "display-ack=send",
-            "gpu-level=deadline",
-            "gpu-anim-hold-ms=400",
-            "cpu-ui-hold-ms=100",
+            "gpu-level=hold",
+            "gpu-anim-hold-ms=1200",
+            "cpu-ui-hold-ms=250",
             "sensors-hz=20",
             "ram-session-reserve=2048M",
-            "thermal-cap-uclamp-max=896",
-            "thermal-cap-dwell-ms=30000",
+            "thermal-cap-uclamp-max=448",
+            "thermal-cap-dwell-ms=120000",
             "boot-args-add=oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1",
         ],
         env: &[
@@ -530,13 +531,13 @@ static TABLE: [HostDevice; 11] = [
             "hw-backend-fallback=1",
             "session-mode=takeover",
             "display-ack=send",
-            "gpu-level=deadline",
-            "gpu-anim-hold-ms=400",
-            "cpu-ui-hold-ms=100",
+            "gpu-level=hold",
+            "gpu-anim-hold-ms=1200",
+            "cpu-ui-hold-ms=250",
             "sensors-hz=20",
-            "thermal-cap-uclamp-max=896",
-            "thermal-cap-dwell-ms=30000",
-            "boot-args-add=oneios-cpufreq-classes=0x3c8 oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=0 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd,com.apple.analyticsd,com.apple.photoanalysisd,com.apple.suggestd,com.apple.siriknowledged,com.apple.spotlightknowledged,com.apple.triald,com.apple.tailspind oneios-cpufreq-boost=1 oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1",
+            "thermal-cap-uclamp-max=448",
+            "thermal-cap-dwell-ms=120000",
+            "boot-args-add=oneios-cpufreq-classes=0x3c8 oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1",
         ],
         env: &["ONEIOS_CPU_FAST_FIRST=1", "ONEIOS_CPU_PIN_CORE_CTL=1"],
         takeover: true,
@@ -546,6 +547,8 @@ static TABLE: [HostDevice; 11] = [
     // CPU: 1x X2 + 3x A710 + 4x A510, all Arm 0x41 -> topology rule makes A510 cluster E, rest P.
     // Root: temporal (GhostLock/DFRoot + KernelSU samsung-v2.2 LKM), SELinux Enforcing.
     // Risk: kernel.panic_on_rcu_stall=1, softdog.soft_panic=1 -> must leave a little core free for RCU.
+    // takeover: false holds session-mode=hosted: devices.json, docs/s22.md and the oneios-tool phone mirror
+    // (tools/oneios-tool/crates/oneios-phone/src/host.rs) all say false until a phone boot shows takeover works.
     HostDevice {
         name: "galaxy-s22-plus",
         label: "Galaxy S22+ (SM-S906, SM8450)",
@@ -559,18 +562,18 @@ static TABLE: [HostDevice; 11] = [
             "gpu=auto",
             "hw-backend-haptics=treble",
             "hw-backend-fallback=1",
-            "session-mode=takeover",
+            "session-mode=hosted",
             "display-ack=send",
-            "gpu-level=deadline",
-            "gpu-anim-hold-ms=400",
-            "cpu-ui-hold-ms=100",
+            "gpu-level=hold",
+            "gpu-anim-hold-ms=1200",
+            "cpu-ui-hold-ms=250",
             "sensors-hz=20",
-            "thermal-cap-uclamp-max=896",
-            "thermal-cap-dwell-ms=30000",
-            "boot-args-add=oneios-cpufreq-classes=0x3c8 oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=0 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd,com.apple.analyticsd,com.apple.photoanalysisd,com.apple.suggestd,com.apple.siriknowledged,com.apple.spotlightknowledged,com.apple.triald,com.apple.tailspind oneios-cpufreq-boost=1 oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1",
+            "thermal-cap-uclamp-max=448",
+            "thermal-cap-dwell-ms=120000",
+            "boot-args-add=oneios-cpufreq-classes=0x3c8 oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1",
         ],
         env: &["ONEIOS_CPU_FAST_FIRST=1", "ONEIOS_CPU_PIN_CORE_CTL=1"],
-        takeover: true,
+        takeover: false,
     },
 ];
 

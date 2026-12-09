@@ -235,8 +235,8 @@ fn host_device() {
     assert!(
         s25p.config.contains(&"encoder=auto")
             && s25p.config.contains(&"session-mode=takeover")
-            && s25p.config.contains(&"thermal-cap-uclamp-max=448")
-            && s25p.config.contains(&"thermal-cap-dwell-ms=120000")
+            && s25p.config.contains(&"thermal-cap-uclamp-max=320")
+            && s25p.config.contains(&"thermal-cap-dwell-ms=30000")
             && s25p.config.contains(&"sensors-hz=20")
             && s25p.config.contains(&"ram-session-reserve=2048M")
     );

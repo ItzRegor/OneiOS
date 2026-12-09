@@ -76,7 +76,11 @@ check() {
   local missing=() note=""
   local sdk_line ld_line cc
   if [ "$(uname -s)" = Darwin ]; then
-    cc=$(xcrun --sdk iphoneos --find clang 2>/dev/null) || missing+=("Xcode with the iOS platform (xcode-select -s /Applications/Xcode.app)")
+    if [ -n "${IOS_CLANG:-}" ] && [ -x "$IOS_CLANG" ]; then
+      cc=$IOS_CLANG
+    else
+      cc=$(xcrun --sdk iphoneos --find clang 2>/dev/null) || missing+=("Xcode with the iOS platform (xcode-select -s /Applications/Xcode.app)")
+    fi
   else
     cc=$(command -v clang) || missing+=("clang (19 or newer)")
   fi

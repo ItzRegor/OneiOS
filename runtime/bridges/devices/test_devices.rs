@@ -23,6 +23,9 @@ use xh_core::virtio::testing::{install, Driver, GuestRam, RING_BYTES};
 const QN: u16 = 16;
 const BUF: usize = 0x10000; // the buffers after the rings of four queues
 
+// BridgeDevice exposes one process-wide ACTIVE bridge; tests creating it must not race each other.
+static BRIDGE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 /// A guest: its memory (rings, then buffers) and its driver.
 struct Guest {
     ram: GuestRam,
@@ -120,6 +123,7 @@ impl HciBackend for FakeRadio {
 
 #[test]
 fn bridge_device() {
+    let _bridge_test = BRIDGE_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let _env = env_lock();
     std::env::remove_var("ONEIOS_HAPTIC_NATIVE_IMPACTS");
     crate::haptics::set_native_impacts(None);
@@ -276,6 +280,7 @@ fn send_pcm_periods(g: &mut Guest, haptic: &Haptic, actuator: &mut OaState, peri
 /// correctly typed impact payloads.
 #[test]
 fn bridge_native_impacts() {
+    let _bridge_test = BRIDGE_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let _env = env_lock();
     std::env::set_var("ONEIOS_HAPTIC_NATIVE_IMPACTS", "1");
     crate::haptics::set_native_impacts(None);
@@ -360,6 +365,7 @@ fn bridge_native_impacts() {
 /// reset.
 #[test]
 fn bridge_battery() {
+    let _bridge_test = BRIDGE_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let _settings = crate::hw::settings_lock();
     let tmp = TempDir::new("bridge-battery");
     let node = |rel: &str, text: &str| {
@@ -423,6 +429,7 @@ fn bridge_battery() {
 /// The brightness channel: the hello's bit, the state answer, a set that reaches the panel's node.
 #[test]
 fn bridge_brightness() {
+    let _bridge_test = BRIDGE_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let _settings = crate::hw::settings_lock();
     let tmp = TempDir::new("bridge-bright");
     tmp.put("backlight/panel/max_brightness", "510\n");
@@ -762,6 +769,7 @@ fn snd_device() {
 
 #[test]
 fn bridge_advertises_only_a_ready_keystore_and_returns_framing_errors() {
+    let _bridge_test = BRIDGE_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     use crate::keystore::Link;
     use std::io::IoSlice;
     use std::os::fd::AsFd;
@@ -800,6 +808,7 @@ fn bridge_advertises_only_a_ready_keystore_and_returns_framing_errors() {
 
 #[test]
 fn bridge_oslog_streams_and_rotates() {
+    let _bridge_test = BRIDGE_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     use crate::devices::bridge_dev::OsLogSink;
     use std::os::unix::fs::PermissionsExt;
 

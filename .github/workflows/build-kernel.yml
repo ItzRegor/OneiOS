@@ -32,11 +32,6 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-       
       - name: Install dependencies
         run: |
           # Install LLVM 18 for the pinned cctools-port ld64-956.6 toolchain
@@ -52,8 +47,6 @@ jobs:
           chmod +x llvm.sh
           sudo ./llvm.sh 18
           clang-18 --version
-          python3 --version
-          python3 -c 'import tomllib; print("tomllib: OK")'
           
           # Install Rust
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal

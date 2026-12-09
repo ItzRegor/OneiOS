@@ -94,6 +94,8 @@ jobs:
           set -euo pipefail
           rustup toolchain install 1.98.0 --profile minimal
           rustup +1.98.0 component add rust-src
+          # The bridge invokes this pinned Apple-host nightly to build the guest std.
+          rustup toolchain install nightly-2026-11-03-aarch64-apple-darwin --profile minimal --component rust-src
           cargo +1.98.0 --version
       - name: The pinned sources
         timeout-minutes: 45

@@ -10,6 +10,11 @@
 # place it; the GPU addon is the same bundle as a kernelkc.gpuaddon sidecar (oneios-tool phone addon).
 name: metal-plugin
 on:
+  # Temporary push trigger so this runner/toolchain correction starts immediately.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/metal-plugin.yml
   workflow_dispatch:
     inputs:
       target:

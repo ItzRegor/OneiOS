@@ -1493,7 +1493,7 @@ fn host_device() {
     assert_eq!(c.session_mode, SessionMode::Takeover);
     assert!(c.touch_exclusive);
     assert!(c.display_ack_send && c.gpu_level == GpuLevel::Deadline);
-    assert_eq!((c.gpu_anim_hold_ms, c.cpu_ui_hold_ms, c.sensors_hz), (0, 250, 20));
+    assert_eq!((c.gpu_anim_hold_ms, c.cpu_ui_hold_ms, c.sensors_hz), (0, 100, 20));
     assert_eq!(c.ram_session_reserve, 2048 << 20);
     assert_eq!((c.thermal_cap_uclamp_max, c.thermal_cap_dwell_ms), (Some(320), 120_000));
     assert!(c.clocks_top_oneui);

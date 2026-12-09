@@ -31,7 +31,7 @@ xnu-linux-toolchain  https://github.com/Allenwdk/xnu-linux-toolchain.git  909990
 # (scripts/linux/setup-toolchain.py: "its master, ld64-609, ..." corrupts the kernel link).
 PINS_TOOLCHAIN='
 mig           https://github.com/markmentovai/bootstrap_cmds.git  f337e600741638896fb6056ce87c6479f74b89a3 cross_platform
-cctools-port  https://github.com/tpoechtrager/cctools-port.git    9f8a8b2e8f5c3d2a1b4c7d9e6f1a2b3c4d5e6f7  main
+cctools-port  https://github.com/tpoechtrager/cctools-port.git    d260af12dc496c75e3a7bea673a552eef02f9d0e  1030.6.3-ld64-956.6
 lzfse         https://github.com/lzfse/lzfse.git                  e634ca58b4821d9f3d560cdc6df5dec02ffc93fd master
 unifdef       https://github.com/fanf2/unifdef.git                08d12cd3059fe072929ea001ad9833f5487fd355 master
 tcsh          https://github.com/tcsh-org/tcsh.git                b7db07931546178c4cb2542b5fc850c483628ed5 master

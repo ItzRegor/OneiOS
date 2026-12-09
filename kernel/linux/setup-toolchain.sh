@@ -26,6 +26,7 @@ while read -r name url commit branch; do
 done <<ROWS
 $(pin_rows "$PINS_TOOLCHAIN")
 ROWS
+# cctools-port requires Objective-C blocks and the C++20 headers used by ld64-956.6.
 # libdispatch and BlocksRuntime outside the default paths (Swift's copy on Arch, /usr/libexec/swift on Ubuntu 26.04's
 # swiftlang): tell cctools' configure and the loader. Ubuntu's Swift keeps libdispatch.so in a folder ldconfig may not
 # index: then the library beside the headers (akshaynexus/OneiOS#68).
@@ -59,6 +60,15 @@ if [ -n "$dispatch_library" ]; then
 else
   ldconfig -p | grep libdispatch > "$PREFIX/src/ldconfig.out" || { echo "setup-toolchain: libdispatch not installed" >&2; exit 1; }
 fi
+# cctools-port needs C++20 <span> and Objective-C blocks; requires clang.
+# clang-11 has bugs with blocks in C++ range-for; use clang-18 instead (supports --ld-path).
+# clang-18 uses the host libstdc++ implementation of C++20 <span>.
+# Old libdispatch (svn197) lacks DISPATCH_APPLY_AUTO, DISPATCH_QUEUE_SERIAL, dispatch_queue_global_t; define them.
+export CC="clang-18"
+export CXX="clang++-18"
+export XNU_LINUX_CLANG="clang-18"
+export CFLAGS="${CFLAGS:-} -DDISPATCH_APPLY_AUTO=0 -DDISPATCH_QUEUE_SERIAL=0"
+export CXXFLAGS="${CXXFLAGS:-} -std=c++20 -fblocks -DDISPATCH_APPLY_AUTO=0 -DDISPATCH_QUEUE_SERIAL=0 -Ddispatch_queue_global_t=dispatch_queue_t"
 mkdir -p "$PREFIX/src/shim"
 printf '#!/bin/sh\ncat "%s"\n' "$PREFIX/src/ldconfig.out" > "$PREFIX/src/shim/ldconfig"
 chmod +x "$PREFIX/src/shim/ldconfig"

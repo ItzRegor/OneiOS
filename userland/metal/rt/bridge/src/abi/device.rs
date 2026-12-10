@@ -6,7 +6,7 @@ use super::{boxed, copy_out, e, get, guard, release};
 use crate::indices::Indices;
 use metal2vulkan_runtime as rt;
 use std::collections::BTreeSet;
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{CStr, c_char, c_void};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
@@ -124,15 +124,33 @@ pub extern "C" fn nmb_set_panic_note(note: Option<extern "C" fn(*const c_char)>)
 /// above rt's floor, with its pipeline cache in `cache`.
 pub fn open(loader: &str, cache: Option<&str>) -> Result<NmbDevice, String> {
     let driver = crate::driver::open(loader)?;
+    let entry_name = driver.entry_name;
     let instance = driver.instance().map_err(e("instance"))?;
-    let devices = instance.physical_devices().map_err(e("devices"))?;
+    let devices = instance.physical_devices().map_err(e("vkEnumeratePhysicalDevices"))?;
+    if devices.is_empty() {
+        return Err(format!(
+            "vkEnumeratePhysicalDevices returned 0 physical devices via {entry_name}; Turnip opened but exposed no Vulkan Adreno device"
+        ));
+    }
+    let device_count = devices.len();
     let mut refused = Vec::new();
     for physical in devices {
+        let name = crate::driver::device_name(&instance, &physical);
+        let (_, raw) = instance.raw();
+        // SAFETY: physical was returned by this instance's Vulkan enumeration.
+        let properties = unsafe { raw.get_physical_device_properties(physical.raw()) };
+        let identity = format!(
+            "{name} [vendor={:#06x}, device={:#06x}, type={:?}, api={:#010x}, driver={:#010x}]",
+            properties.vendor_id,
+            properties.device_id,
+            properties.device_type,
+            properties.api_version,
+            properties.driver_version
+        );
         if let Err(below) = physical.check() {
-            refused.push(format!("{}: {below}", crate::driver::device_name(&instance, &physical)));
+            refused.push(format!("{identity}: {below}"));
             continue;
         }
-        let name = crate::driver::device_name(&instance, &physical);
         let mut options = rt::DeviceOptions::default();
         options.pipeline_cache_dir = cache.map(Into::into);
         // rt 0005, off unless METAL2VULKAN_DONT_CARE_STORES=1 (boot word oneios-dont-care=1, an A/B of the speed only): rt
@@ -193,7 +211,11 @@ pub fn open(loader: &str, cache: Option<&str>) -> Result<NmbDevice, String> {
             physical,
         });
     }
-    Err(format!("no device above metal2vulkan-rt's floor: {}", refused.join("; ")))
+    Err(format!(
+        "no device above metal2vulkan-rt's floor ({} Vulkan device(s) enumerated): {}",
+        device_count,
+        refused.join("; ")
+    ))
 }
 
 /// # Safety
@@ -877,3 +899,5 @@ pub unsafe extern "C" fn m2v_memory_census(out: *mut u64, count: usize) -> usize
         Ok(16)
     })
 }
+
+[executed on device: DESKTOP-AARUIVV (ec60b417-2b1c-4503-bf23-77f1220a8ebf)]

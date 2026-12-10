@@ -246,6 +246,14 @@ impl<'a> MetalBuild<'a> {
         ] {
             sync_tree(&self.external.join(source), &self.staged.join(destination), true)?;
         }
+        // Keep the pinned NativeMetal reference immutable; layer the OneiOS diagnostic change onto the staged copy.
+        let native_metal_patch = self.here.join("native-metal-vulkan-probe.patch");
+        let mut patch = Command::new("patch");
+        patch
+            .current_dir(self.staged.join("drivers/AdrenoMetal"))
+            .args(["--batch", "--forward", "-p1", "-i"])
+            .arg(&native_metal_patch);
+        checked(&mut patch, "patch NativeMetal init-error telemetry")?;
         let meson = find_tool("meson").ok_or("metal: no meson in PATH")?;
         symlink(&meson, &self.staged.join(".cache/mesa-venv/bin/meson"))?;
         if self.ios.host == "Darwin" {
@@ -866,3 +874,5 @@ pub fn run_rt(root: &Path, action: RtAction, work: Option<PathBuf>, out: Option<
         }
     }
 }
+
+[executed on device: DESKTOP-AARUIVV (ec60b417-2b1c-4503-bf23-77f1220a8ebf)]

@@ -93,5 +93,3 @@ diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
              return nil;
          }
          gpu->mark(0x6802);
-
-[executed on device: DESKTOP-AARUIVV (ec60b417-2b1c-4503-bf23-77f1220a8ebf)]

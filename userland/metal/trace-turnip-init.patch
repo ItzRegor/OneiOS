@@ -4,14 +4,14 @@ diff --git a/src/freedreno/vulkan/tu_knl_darwin_virtgpu.cc b/src/freedreno/vulka
 @@ -25,6 +25,12 @@
  #include "util/os_time.h"
 +#include <os/log.h>
-
+ 
  #define DWV_TUNNEL_MAGIC 0x4e544e4cu
 +
 +#define DWV_INIT_LOG(format, ...) do { \
 +   if (getenv("ONEIOS_VK_INIT")) \
 +      os_log(OS_LOG_DEFAULT, "oneios-vk-init pid=%{public}d Turnip " format, getpid(), ##__VA_ARGS__); \
 +} while (0)
-
+ 
  enum {
     DWV_CAPSET_DRM = 6,
 @@ -109,9 +115,15 @@
@@ -43,7 +43,7 @@ diff --git a/src/freedreno/vulkan/tu_knl_darwin_virtgpu.cc b/src/freedreno/vulka
     const uint32_t probe[2] = {DWV_TUNNEL_MAGIC, 0xffffffffu};
 @@ -231,31 +244,46 @@
        kr = kIOReturnNotPermitted;
-
+ 
     pthread_mutex_lock(&dwv.lock);
 +   DWV_INIT_LOG("DRM native selector=%{public}u status=0x%{public}x", dwv.selector, kr);
     const struct droidvm_virtgpu_get_caps get_caps = {DWV_CAPSET_DRM, 0};
@@ -123,7 +123,7 @@ diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl
      * type (default 0x4147, the type the driver serves to the plugin). NativeAdrenoGpuPublished with type 0 is the unsandboxed direct form. */
 @@ -1902,6 +1905,10 @@
     instance->knl = &darwin_knl_funcs;
-
+ 
     result = tu_physical_device_init(device, instance);
 +   if (getenv("ONEIOS_VK_INIT"))
 +      mesa_logi("oneios-vk-init pid=%d tu_physical_device_init result=%d chip=%#llx gpu=%u gmem=%u flags=%#x priorities=%u",
@@ -132,5 +132,3 @@ diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl
     /* The enumeration probe only needed the facts; the device takes the slot again in device_init. */
     dw_close_connection();
     if (result != VK_SUCCESS) {
-
-[executed on device: DESKTOP-AARUIVV (ec60b417-2b1c-4503-bf23-77f1220a8ebf)]

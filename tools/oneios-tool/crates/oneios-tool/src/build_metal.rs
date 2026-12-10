@@ -874,5 +874,3 @@ pub fn run_rt(root: &Path, action: RtAction, work: Option<PathBuf>, out: Option<
         }
     }
 }
-
-[executed on device: DESKTOP-AARUIVV (ec60b417-2b1c-4503-bf23-77f1220a8ebf)]

@@ -899,5 +899,3 @@ pub unsafe extern "C" fn m2v_memory_census(out: *mut u64, count: usize) -> usize
         Ok(16)
     })
 }
-
-[executed on device: DESKTOP-AARUIVV (ec60b417-2b1c-4503-bf23-77f1220a8ebf)]

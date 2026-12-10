@@ -243,7 +243,7 @@ The runtime job does not build or download the optional guest plug-ins.
 | a pull request, a push to `main` | `checks` always; `host-tests` + `runtime` when non-app/non-doc paths change; `apk` + `apk-macos` only when `app/` (or APK CI scripts) change; docs-only changes run `checks` only | nothing (the runtime package and APK are Actions artifacts) |
 | a tag `vN.N.N` or `vN.N.N-suffix` on `main` | all build jobs (skipped if `release.sh` already published that tag) | the runtime and the APK on the release of the tag |
 | a dispatch on `main` (Actions, "build and release", Run workflow; inputs `version` and `both` / `runtime only` / `apk only`) | `checks` plus runtime (`host-tests` + `runtime`) and/or `apk` (+ `apk-macos`) as selected | the release `v<version>`, its tag made at the dispatched commit when missing |
-| a dispatch of `metal-plugin` (Actions; input `target`, default `iPhone18,2 24A446`) | the selected Metal plug-in on `xcode-27` | no release; a separate Actions artifact |
+| a dispatch of `metal-plugin` (Actions; input `target`, default `iPhone18,2 24A446`) | the selected Metal plug-in on `xcode-27`; a job cancelled before a runner was assigned is re-dispatched up to twice | no release; a separate Actions artifact |
 
 - **plan**: decides whether the run releases, the version (`0.0.0-ci` when not), what it builds, and `refs_key` (the
   pinned `virglrenderer` + `XnuPrelink` commits for reference caching). For a pull request or a branch push, it
@@ -255,13 +255,20 @@ The runtime job does not build or download the optional guest plug-ins.
   git (`check-tracked-files.sh`); key runtime, kernel, Metal, and release invariants (`.github/scripts/check-invariants.sh`);
   `bash -n` and `shellcheck -S error`; and `cargo fmt --all --check` across `runtime`, `tools/oneios-tool`,
   `tools/oneios-gui`, and `tools/sapd`.
-- **metal-plugin**: manual-only Xcode 27 build on `xcode-27`. It fetches the pinned public sources, builds
-  `NativeAdrenoMetal.bundle` and its `.gpuaddon` sidecar for the selected target, and uploads the bundle, build record,
-  check report and build log as a separate artifact. It has no guest image-set input, so it accepts the absence of the
-  image-specific linker stubs and uses Xcode's SDK stubs; missing Xcode SDK or linker requirements fail before the build.
-  The target must have a checked-in hooks file before any toolchain fetch; a successful run verifies the target marker,
-  arm64e binaries, Mach-O check, build record and sidecar, and uploads a SHA-256 manifest. Missing build outputs fail the
-  job. It does not publish a release or feed the runtime job.
+- **metal-plugin**: manual-only Xcode 27 build on `xcode-27`, dispatchable on any branch (`workflow_dispatch` with a
+  `ref`, and reusable through `workflow_call`). It fetches the pinned public sources, builds
+  `NativeAdrenoMetal.bundle`, its `.gpuaddon` sidecar and the capture plug-in for the selected target, and uploads the
+  bundle, build record, check report, capture plug-in, SHA-256 manifest, build log and the runner diagnostics as a
+  separate artifact. It has no guest image-set input, so it accepts the absence of the image-specific linker stubs and
+  uses Xcode's SDK stubs; missing Xcode SDK or linker requirements fail before the build. The target must have a
+  checked-in hooks file before any toolchain fetch. The runner gate is hard: the job fails unless the iPhoneOS SDK is
+  27 or newer, instead of silently lowering the deployment target and linking against SDK 26 stubs, and the build runs
+  with the `rt` runtime. A successful run verifies the target marker, arm64e binaries with `minos 27.0`, Apple clang in
+  the build record, the Mach-O check, the sidecar and the capture plug-in. `xcode-27` is hosted with tight macOS arm64
+  capacity: when GitHub cancels the job before assigning a runner (`runner_id` 0, no steps), the `retry-starvation`
+  job on `ubuntu-latest` confirms that through the API and re-dispatches the workflow with an incremented `attempt`
+  input (at most twice, attempts 0 and 1); real build failures are never retried, and the third starvation fails with
+  the label and the remedy named. It does not publish a release or feed the runtime job.
 - **host-tests** and **runtime**: run in parallel whenever non-app/non-doc paths change (or on a runtime release). Both
   cache the pinned NDK (`28.2.13676358`), `~/.rustup`, Cargo workspaces via `Swatinem/rust-cache`, and the pinned
   `external/virglrenderer` + `external/XnuPrelink` checkouts (`scripts/setup/get-references.sh virglrenderer XnuPrelink`),

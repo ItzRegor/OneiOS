@@ -1,38 +1,70 @@
-# Build the Metal plug-in (NativeAdrenoMetal.bundle) on a macOS runner: Xcode's iPhoneOS SDK, the pins'
+# Build the Metal plug-in (NativeAdrenoMetal.bundle) and capture plug-in on a macOS runner: Xcode's iPhoneOS SDK, the pins'
 # public sources, this tree's patches — no Apple image, no shared cache (the link uses the SDK's .tbd
 # stubs; the plug-in's shared-cache addresses come from userland/metal/hooks/<product>-<build>.json, which
-# is committed). Manual run only; download the artifact and stage it on the phone.
+# is committed). This is reusable by the runtime workflow; it can also be run manually for a stageable artifact.
 #
 #   Actions -> metal-plugin -> Run workflow, target "iPhone18,2 24A446"
+#
+# The job needs the `xcode-27` image (macOS 27, Xcode 27, iPhoneOS 27 SDK): the SDK-27 gate below fails instead of
+# silently falling back to SDK 26 and linking the iOS 27 plug-in against the wrong stubs. That image is arm64 and its
+# hosted capacity is tight, so a dispatch can be cancelled before a runner is assigned (runner_id 0, no steps). The
+# `retry-starvation` job notices exactly that case (build cancelled while its runner never started), checks the job
+# through the API, and re-dispatches the workflow with `attempt` incremented, at most twice; the last attempt fails
+# with an explicit error naming the label and the remedy. Real build failures are never retried.
 #
 # What it builds, and why the flags: docs/gpu.md section 7, userland/metal/build.sh. The bundle's
 # oneios-target must be the guest's (the image set's build id), or `oneios-tool image tweaks` will not
 # place it; the GPU addon is the same bundle as a kernelkc.gpuaddon sidecar (oneios-tool phone addon).
 name: metal-plugin
 on:
-  # Temporary push trigger so this runner/toolchain correction starts immediately.
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/metal-plugin.yml
+  workflow_call:
+    inputs:
+      target:
+        description: 'The guest to build for: "<product> <build>" (userland/metal/hooks/<product>-<build>.json)'
+        required: false
+        type: string
+        default: 'iPhone18,2 24A446'
   workflow_dispatch:
     inputs:
       target:
         description: 'The guest to build for: "<product> <build>" (userland/metal/hooks/<product>-<build>.json)'
         required: true
         default: 'iPhone18,2 24A446'
+      attempt:
+        description: 'Internal: runner-starvation retry counter set by this workflow, not by hand'
+        required: false
+        default: '0'
 permissions:
   contents: read
 jobs:
   build:
     # xcode-27 is the only standard hosted image with Xcode 27 and its iPhoneOS 27 SDK (macos-26 stops at
-    # Xcode 26.6); the plug-in is built for the iOS 27 guest, so the SDK-26 fallback below would link it against
+    # Xcode 26.6); the plug-in is built for the iOS 27 guest, so an SDK-26 fallback would link it against
     # the wrong stubs. `macos-26` was never acquired in three dispatches (15 min each, runner_name empty),
     # while xcode-27 acquired runners and produced the successful build on 2026-12-09. macOS arm64 capacity is
-    # still tight, but a label without Xcode 27 cannot produce this artifact whatever the queue does.
+    # still tight: run 48575078441 was cancelled 15 minutes after creation with runner_id 0 and no steps, so
+    # neither the YAML nor the build had run. The retry job below (not this label) is the mitigation.
     runs-on: xcode-27
     timeout-minutes: 180
     steps:
+      - name: Runner and toolchain diagnostics
+        timeout-minutes: 3
+        # First, before checkout: if anything below fails, the log still says which image, architecture, Xcode,
+        # SDK and free space this job actually got, and which ref/sha it was dispatched for. $RUNNER_TEMP, not the
+        # workspace: actions/checkout's `clean` (default true) would delete an untracked file there.
+        run: |
+          set -euo pipefail
+          {
+            echo "ref=${GITHUB_REF} sha=${GITHUB_SHA} event=${GITHUB_EVENT_NAME} run=${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}"
+            echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+            sw_vers
+            echo "arch: $(uname -m)"
+            xcodebuild -version || true
+            ls -d /Applications/Xcode*.app 2>/dev/null || true
+            echo "iPhoneOS SDK: $(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null || echo missing)"
+            echo "iPhoneOS SDK version: $(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo missing)"
+            echo "disk: $(df -h / | tail -1)"
+          } | tee "$RUNNER_TEMP/runner-diagnostics.txt"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore executable bits (an upload drops them)
         # git grep -z: macOS's grep has no -Z, so the old ls-files|xargs grep pipeline handed chmod one
@@ -61,7 +93,7 @@ jobs:
           hooks="userland/metal/hooks/$target_slug.json"
           [ -s "$hooks" ] || { echo "::error::No checked-in shared-cache hooks for $ONEIOS_METAL_TARGET ($hooks)"; exit 1; }
           echo "Using target $ONEIOS_METAL_TARGET with $hooks"
-      - name: Xcode with the iPhoneOS SDK
+      - name: Xcode with the iPhoneOS 27 SDK (a hard requirement)
         timeout-minutes: 5
         run: |
           set -euo pipefail
@@ -69,17 +101,20 @@ jobs:
           pick=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)
           if [ -n "$pick" ]; then sudo xcode-select -s "$pick/Contents/Developer"; fi
           xcodebuild -version
+          xcrun --sdk iphoneos clang --version | sed -n '1p'
           sdk=$(xcrun --sdk iphoneos --show-sdk-path)
           echo "iPhoneOS SDK: $sdk"
-          # The plug-in's deployment target: 27.0 when the SDK is 27 or newer, else the SDK's own.
-          ver=$(sed -n 's/.*"Version" *: *"\([0-9.]*\)".*/\1/p' "$sdk/SDKSettings.json" | head -1)
+          ver=$(sed -n 's/.*"Version" *: *"\([0-9.]*\)".*/\1/p' "$sdk/SDKSettings.json" | sed -n '1p')
+          [ -n "$ver" ] || { echo "::error::Cannot read the iPhoneOS SDK version from $sdk/SDKSettings.json"; exit 1; }
           case "$ver" in
-            2[7-9]*|[3-9][0-9]*) min=27.0 ;;
-            *) min=${ver%.*} ; [ -n "$min" ] || min=26.0 ;;
+            2[7-9]*|[3-9][0-9]*) ;;
+            *)
+              echo "::error::The runner's iPhoneOS SDK is $ver, but this plug-in must link against SDK 27 or newer for the iOS 27 guest (deployment target 27.0). It needs the 'xcode-27' image; macOS $(sw_vers -productVersion) has $(xcodebuild -version | sed -n '1p'). Refusing to build against SDK $ver."
+              exit 1 ;;
           esac
-          echo "SDK $ver, the plug-in's deployment target $min"
-          echo "IOS_MIN=$min" >> "$GITHUB_ENV"
-          echo "IOS_TARGET=arm64e-apple-ios$min" >> "$GITHUB_ENV"
+          echo "SDK $ver on $(xcodebuild -version | sed -n '1p'); the plug-in's deployment target and minos are 27.0"
+          echo "IOS_MIN=27.0" >> "$GITHUB_ENV"
+          echo "IOS_TARGET=arm64e-apple-ios27.0" >> "$GITHUB_ENV"
       - name: Homebrew's build tools
         timeout-minutes: 20
         run: |
@@ -136,8 +171,13 @@ jobs:
           JOBS: '6'
         run: |
           set -euo pipefail
-          cargo build --release --manifest-path tools/oneios-tool/Cargo.toml -p oneios-tool
+          cargo build --release --locked --manifest-path tools/oneios-tool/Cargo.toml -p oneios-tool
           tools/oneios-tool/target/release/oneios-tool build guest metal --build "${ONEIOS_METAL_TARGET##* }" --out out/userland 2>&1 | tee metal-build.log
+      - name: Build the capture plug-in for the same guest runtime
+        timeout-minutes: 10
+        env:
+          ONEIOS_METAL_TARGET: ${{ inputs.target }}
+        run: tools/oneios-tool/target/release/oneios-tool build guest camera --build "${ONEIOS_METAL_TARGET##* }" --out out/userland
       - name: Verify the target-tagged bundle and GPU addon
         env:
           ONEIOS_METAL_TARGET: ${{ inputs.target }}
@@ -145,26 +185,37 @@ jobs:
           set -euo pipefail
           bundle=out/userland/NativeAdrenoMetal.bundle
           addon=out/userland/NativeAdrenoMetal.gpuaddon
-          cdhashes=out/userland/NativeAdrenoMetal.gpuaddon.cdhashes
+          cdhashes=$addon.cdhashes
           record=out/userland/NativeAdrenoMetal.build.json
           check=out/userland/NativeAdrenoMetal.check.txt
           runtime=out/userland/NativeAdrenoMetal.runtime
-          for file in "$bundle/NativeAdrenoMetal" "$bundle/libvulkan_freedreno.dylib" "$bundle/oneios-target" "$addon" "$cdhashes" "$record" "$check" "$runtime"; do
+          camera=out/userland/camera/H9ISP.mediacapture
+          for file in "$bundle/NativeAdrenoMetal" "$bundle/libvulkan_freedreno.dylib" "$bundle/oneios-target" "$addon" "$cdhashes" "$record" "$check" "$runtime" "$camera"; do
             [ -s "$file" ] || { echo "::error::Required Metal build output is missing or empty: $file"; exit 1; }
           done
           [ "$(cat "$bundle/oneios-target")" = "$ONEIOS_METAL_TARGET" ] || { echo "::error::Bundle target does not match $ONEIOS_METAL_TARGET"; exit 1; }
+          [ "$(cat "$runtime")" = rt ] || { echo "::error::Metal workflow produced runtime '$(cat "$runtime")'; expected rt"; exit 1; }
           grep -Fq "\"target\": \"$ONEIOS_METAL_TARGET\"" "$record" || { echo "::error::Build record target does not match $ONEIOS_METAL_TARGET"; exit 1; }
           grep -Fq '"arch": "arm64e"' "$record" || { echo "::error::Build record does not identify arm64e binaries"; exit 1; }
+          grep -Fq '"deployment_target": "27.0"' "$record" || { echo "::error::Build record does not show the 27.0 deployment target"; exit 1; }
+          grep -Fq '"minos": "27.0"' "$record" || { echo "::error::Build record does not show minos 27.0"; exit 1; }
+          sdk_major=$(sed -n 's/.*"version": "\([0-9][0-9]*\)\..*/\1/p' "$record" | sed -n '1p')
+          [ -n "$sdk_major" ] && [ "$sdk_major" -ge 27 ] || { echo "::error::Build record's SDK is '${sdk_major:-unknown}'; expected 27 or newer"; exit 1; }
+          grep -Fq 'Apple clang' "$record" || { echo "::error::Build record does not name Apple clang; IOS_CLANG was overridden (expected Xcode's clang)"; exit 1; }
           grep -Fq 'ios macho-check passed' "$record" || { echo "::error::Build record does not confirm the Mach-O check"; exit 1; }
+          macho="$RUNNER_TEMP/macho-build.txt"
+          xcrun vtool -show-build "$bundle/NativeAdrenoMetal" | tee "$macho"
+          grep -Eq 'minos[[:space:]]+27\.0' "$macho" || { echo "::error::The plug-in Mach-O's LC_BUILD_VERSION does not say minos 27.0"; exit 1; }
           manifest=out/userland/NativeAdrenoMetal.sha256
           find "$bundle" -type f -print0 | xargs -0 shasum -a 256 > "$manifest"
-          shasum -a 256 "$addon" "$cdhashes" "$record" "$check" "$runtime" >> "$manifest"
+          shasum -a 256 "$addon" "$cdhashes" "$record" "$check" "$runtime" "$camera" >> "$manifest"
           cat "$manifest"
           {
             echo "### Metal plug-in outputs verified"
             echo "- Target: \`$ONEIOS_METAL_TARGET\`"
-            echo "- Bridge runtime: \`$(cat "$runtime")\`"
-            echo "- Bundle, arm64e binaries, Mach-O check, build record, NGPUADD2 sidecar, and its phone-staging CDHashes are present."
+            echo "- Runner: \`$(sw_vers -productVersion)\`, \`$(xcodebuild -version | sed -n '1p')\`, iPhoneOS SDK \`$sdk_major\` (build record)"
+            echo "- Bridge runtime: \`$(cat "$runtime")\` (required S24 Ultra runtime)"
+            echo "- Bundle, arm64e binaries with minos 27.0, Mach-O check, build record, capture plug-in, NGPUADD2 sidecar, and its phone-staging CDHashes are present."
             echo "- SHA-256 manifest: \`out/userland/NativeAdrenoMetal.sha256\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: What was built
@@ -172,7 +223,9 @@ jobs:
         timeout-minutes: 2
         run: |
           set -euo pipefail
-          { ls -l out/userland 2>/dev/null || true; cat out/userland/NativeAdrenoMetal.build.json 2>/dev/null || true; } | tee -a metal-build.log
+          mkdir -p out/userland
+          if [ -f metal-build.log ]; then cp metal-build.log out/userland/metal-build.log; else : > out/userland/metal-build.log; fi
+          { ls -l out/userland 2>/dev/null || true; cat out/userland/NativeAdrenoMetal.build.json 2>/dev/null || true; } | tee -a out/userland/metal-build.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         timeout-minutes: 10
@@ -187,5 +240,80 @@ jobs:
             out/userland/NativeAdrenoMetal.build.json
             out/userland/NativeAdrenoMetal.check.txt
             out/userland/NativeAdrenoMetal.runtime
+            out/userland/camera/H9ISP.mediacapture
             out/userland/NativeAdrenoMetal.sha256
-            metal-build.log
+            out/userland/metal-build.log
+            ${{ runner.temp }}/runner-diagnostics.txt
+            ${{ runner.temp }}/macho-build.txt
+  # The `xcode-27` image is hosted and its arm64 capacity is sometimes exhausted: GitHub then cancels the job
+  # before assigning a runner (runner_id 0, no steps), which is a queue failure, not a build failure. This job
+  # runs on ubuntu-latest (plentiful), proves that through the API, and dispatches the workflow again with
+  # `attempt` incremented. `attempt` 0, 1 may retry; 2 is final and the next job fails with the reason.
+  retry-starvation:
+    needs: build
+    if: >-
+      always() && github.event_name == 'workflow_dispatch' && needs.build.result == 'cancelled' &&
+      (inputs.attempt == '' || inputs.attempt == '0' || inputs.attempt == '1')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Re-dispatch only if the build never got a runner
+        env:
+          GH_TOKEN: ${{ secrets.METAL_DISPATCH_TOKEN || secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          REF: ${{ github.ref_name }}
+          TARGET: ${{ inputs.target }}
+          ATTEMPT: ${{ inputs.attempt }}
+        run: |
+          set -euo pipefail
+          next=$(( ${ATTEMPT:-0} + 1 ))
+          echo "Build attempt ${ATTEMPT:-0} of run $RUN_ID was cancelled; checking whether a runner ever started."
+          never=unknown
+          for i in 1 2 3 4 5; do
+            if jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" 2>&1); then
+              builds=$(jq -r '[.jobs[] | select(.name == "build")] | length' <<<"$jobs" 2>/dev/null) || builds=""
+              if [ -n "$builds" ] && [ "$builds" -gt 0 ]; then
+                starved=$(jq -r '[.jobs[] | select(.name == "build")
+                  | select((.runner_id // 0) == 0 and ((.steps // []) | length) == 0)] | length' <<<"$jobs")
+                if [ "$starved" -gt 0 ]; then never=yes; else never=no; fi
+                break
+              fi
+              echo "jobs API: no build job yet (attempt $i)"
+            else
+              echo "jobs API: $jobs"
+            fi
+            sleep 6
+          done
+          echo "build job runner state: $never"
+          if [ "$never" = unknown ]; then
+            echo "::error::Could not read this run's jobs from the API (5 attempts), so it is unknown whether the build got a runner. Not re-dispatching; re-dispatch metal-plugin on $REF for '$TARGET' by hand."
+            exit 1
+          fi
+          if [ "$never" != yes ]; then
+            echo "::error::The build job was cancelled after a runner started (state: $never). This is not a queue starvation, so it is not re-dispatched; read that job's steps."
+            exit 1
+          fi
+          body=$(jq -n --arg ref "$REF" --arg target "$TARGET" --arg attempt "$next" \
+            '{ref: $ref, inputs: {target: $target, attempt: $attempt}}')
+          echo "Dispatching metal-plugin on $REF for '$TARGET' (attempt $next): $body"
+          gh api --method POST "repos/$REPO/actions/workflows/metal-plugin.yml/dispatches" --input - <<<"$body" || {
+            echo "::error::The runner was never acquired, and re-dispatching the workflow failed (the token needs actions: write; set METAL_DISPATCH_TOKEN if the repository's GITHUB_TOKEN cannot dispatch). Dispatch it by hand on $REF with target '$TARGET'."
+            exit 1
+          }
+          echo "::warning::xcode-27 did not assign a runner for 15 minutes; re-dispatched attempt $next on $REF."
+  runner-starvation-final:
+    needs: build
+    if: >-
+      always() && github.event_name == 'workflow_dispatch' && needs.build.result == 'cancelled' &&
+      inputs.attempt != '' && inputs.attempt != '0' && inputs.attempt != '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report the exhausted retries
+        run: |
+          echo "::error::The 'xcode-27' runner was not acquired in 3 dispatches (attempts 0, 1 and 2). This is GitHub's hosted macOS arm64 capacity, not the workflow or the build: the jobs were cancelled with runner_id 0 and no steps. Keep the dispatch pending and retry later; macOS 26/15 images cannot build this plug-in (they lack the iPhoneOS 27 SDK)."
+          exit 1

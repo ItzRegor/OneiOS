@@ -266,9 +266,9 @@ The runtime job does not build or download the optional guest plug-ins.
   with the `rt` runtime. A successful run verifies the target marker, arm64e binaries with `minos 27.0`, Apple clang in
   the build record, the Mach-O check, the sidecar and the capture plug-in. `xcode-27` is hosted with tight macOS arm64
   capacity: when GitHub cancels the job before assigning a runner (`runner_id` 0, no steps), the `retry-starvation`
-  job on `ubuntu-latest` confirms that through the API and re-dispatches the workflow with an incremented `attempt`
-  input (at most twice, attempts 0 and 1); real build failures are never retried, and the third starvation fails with
-  the label and the remedy named. It does not publish a release or feed the runtime job.
+  job on `ubuntu-latest` runs after any build outcome, confirms through the API that no runner ever started, and
+  re-dispatches the workflow with an incremented `attempt` input (at most twice, attempts 0 and 1); real build
+  failures are never retried, and the third starvation fails with the label and the remedy named. It does not publish a release or feed the runtime job.
 - **host-tests** and **runtime**: run in parallel whenever non-app/non-doc paths change (or on a runtime release). Both
   cache the pinned NDK (`28.2.13676358`), `~/.rustup`, Cargo workspaces via `Swatinem/rust-cache`, and the pinned
   `external/virglrenderer` + `external/XnuPrelink` checkouts (`scripts/setup/get-references.sh virglrenderer XnuPrelink`),

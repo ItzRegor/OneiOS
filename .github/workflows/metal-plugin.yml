@@ -246,14 +246,16 @@ jobs:
             ${{ runner.temp }}/runner-diagnostics.txt
             ${{ runner.temp }}/macho-build.txt
   # The `xcode-27` image is hosted and its arm64 capacity is sometimes exhausted: GitHub then cancels the job
-  # before assigning a runner (runner_id 0, no steps), which is a queue failure, not a build failure. This job
-  # runs on ubuntu-latest (plentiful), proves that through the API, and dispatches the workflow again with
-  # `attempt` incremented. `attempt` 0, 1 may retry; 2 is final and the next job fails with the reason.
+  # before assigning a runner ("The job was not acquired by Runner of type hosted even after multiple attempts",
+  # runner_id 0, no steps), which is a queue failure, not a build failure. This job runs on ubuntu-latest
+  # (plentiful) after any outcome, proves through the API that the build never had a runner, and only then
+  # dispatches the workflow again with `attempt` incremented. `attempt` 0 and 1 may retry; 2 is final and fails
+  # with the reason. A build that had a runner (success or real failure) is never re-dispatched.
   retry-starvation:
     needs: build
-    if: >-
-      always() && github.event_name == 'workflow_dispatch' && needs.build.result == 'cancelled' &&
-      (inputs.attempt == '' || inputs.attempt == '0' || inputs.attempt == '1')
+    # Deliberately not conditioned on needs.build.result: whether the job was cancelled by starvation is decided
+    # below from the job's runner_id and steps, which is the only signal that separates it from a real failure.
+    if: always() && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -270,16 +272,16 @@ jobs:
           ATTEMPT: ${{ inputs.attempt }}
         run: |
           set -euo pipefail
-          next=$(( ${ATTEMPT:-0} + 1 ))
-          echo "Build attempt ${ATTEMPT:-0} of run $RUN_ID was cancelled; checking whether a runner ever started."
-          never=unknown
+          attempt=${ATTEMPT:-0}
+          echo "Run $RUN_ID, retry attempt $attempt: checking whether the build job ever got a runner."
+          state=unknown
           for i in 1 2 3 4 5; do
             if jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" 2>&1); then
               builds=$(jq -r '[.jobs[] | select(.name == "build")] | length' <<<"$jobs" 2>/dev/null) || builds=""
               if [ -n "$builds" ] && [ "$builds" -gt 0 ]; then
                 starved=$(jq -r '[.jobs[] | select(.name == "build")
                   | select((.runner_id // 0) == 0 and ((.steps // []) | length) == 0)] | length' <<<"$jobs")
-                if [ "$starved" -gt 0 ]; then never=yes; else never=no; fi
+                if [ "$starved" -gt 0 ]; then state=starved; else state=ran; fi
                 break
               fi
               echo "jobs API: no build job yet (attempt $i)"
@@ -288,32 +290,26 @@ jobs:
             fi
             sleep 6
           done
-          echo "build job runner state: $never"
-          if [ "$never" = unknown ]; then
-            echo "::error::Could not read this run's jobs from the API (5 attempts), so it is unknown whether the build got a runner. Not re-dispatching; re-dispatch metal-plugin on $REF for '$TARGET' by hand."
-            exit 1
-          fi
-          if [ "$never" != yes ]; then
-            echo "::error::The build job was cancelled after a runner started (state: $never). This is not a queue starvation, so it is not re-dispatched; read that job's steps."
-            exit 1
-          fi
-          body=$(jq -n --arg ref "$REF" --arg target "$TARGET" --arg attempt "$next" \
-            '{ref: $ref, inputs: {target: $target, attempt: $attempt}}')
-          echo "Dispatching metal-plugin on $REF for '$TARGET' (attempt $next): $body"
-          gh api --method POST "repos/$REPO/actions/workflows/metal-plugin.yml/dispatches" --input - <<<"$body" || {
-            echo "::error::The runner was never acquired, and re-dispatching the workflow failed (the token needs actions: write; set METAL_DISPATCH_TOKEN if the repository's GITHUB_TOKEN cannot dispatch). Dispatch it by hand on $REF with target '$TARGET'."
-            exit 1
-          }
-          echo "::warning::xcode-27 did not assign a runner for 15 minutes; re-dispatched attempt $next on $REF."
-  runner-starvation-final:
-    needs: build
-    if: >-
-      always() && github.event_name == 'workflow_dispatch' && needs.build.result == 'cancelled' &&
-      inputs.attempt != '' && inputs.attempt != '0' && inputs.attempt != '1'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Report the exhausted retries
-        run: |
-          echo "::error::The 'xcode-27' runner was not acquired in 3 dispatches (attempts 0, 1 and 2). This is GitHub's hosted macOS arm64 capacity, not the workflow or the build: the jobs were cancelled with runner_id 0 and no steps. Keep the dispatch pending and retry later; macOS 26/15 images cannot build this plug-in (they lack the iPhoneOS 27 SDK)."
-          exit 1
+          echo "build job runner state: $state"
+          case "$state" in
+            ran)
+              echo "The build job had a runner, so this is not a queue starvation; nothing to re-dispatch."
+              exit 0 ;;
+            starved)
+              if [ "$attempt" -ge 2 ]; then
+                echo "::error::The 'xcode-27' runner was not acquired in 3 dispatches (attempts 0, 1 and 2). This is GitHub's hosted macOS arm64 capacity, not the workflow or the build: each job was cancelled with runner_id 0 and no steps ('The job was not acquired by Runner of type hosted even after multiple attempts'). Keep the dispatch pending and retry later; macOS 26/15 images cannot build this plug-in (they lack the iPhoneOS 27 SDK)."
+                exit 1
+              fi
+              next=$(( attempt + 1 ))
+              body=$(jq -n --arg ref "$REF" --arg target "$TARGET" --arg attempt "$next" \
+                '{ref: $ref, inputs: {target: $target, attempt: $attempt}}')
+              echo "Dispatching metal-plugin on $REF for '$TARGET' (attempt $next): $body"
+              gh api --method POST "repos/$REPO/actions/workflows/metal-plugin.yml/dispatches" --input - <<<"$body" || {
+                echo "::error::The runner was never acquired, and re-dispatching the workflow failed (the token needs actions: write; set METAL_DISPATCH_TOKEN if the repository's GITHUB_TOKEN cannot dispatch). Dispatch it by hand on $REF with target '$TARGET'."
+                exit 1
+              }
+              echo "::warning::xcode-27 did not assign a runner; re-dispatched attempt $next on $REF." ;;
+            *)
+              echo "::error::Could not read this run's build job from the API (5 attempts), so it is unknown whether a runner started. Not re-dispatching; dispatch metal-plugin on $REF for '$TARGET' by hand."
+              exit 1 ;;
+          esac

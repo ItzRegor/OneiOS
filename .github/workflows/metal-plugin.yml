@@ -12,6 +12,13 @@
 # through the API, and re-dispatches the workflow with `attempt` incremented, at most twice; the last attempt fails
 # with an explicit error naming the label and the remedy. Real build failures are never retried.
 #
+# Manual dispatches must select this branch in "Use workflow from": the `expected_ref` input (default
+# `fix/turnip-vulkan-enumeration-diagnostics`) makes the preflight fail at once when GitHub runs another ref, naming the
+# branch to select. The Branches page does not choose the workflow ref. `workflow_call` callers are not gated, and
+# `expected_sha` optionally pins the exact commit. Homebrew installs LLVM keg-only, so the tools step adds
+# "$(brew --prefix llvm)/bin" to GITHUB_PATH; preflights verify llvm-as (with its version) and the three Metal RT
+# fixture inputs before the build, and rt_manifest() repeats that check with full paths.
+#
 # What it builds, and why the flags: docs/gpu.md section 7, userland/metal/build.sh. The bundle's
 # oneios-target must be the guest's (the image set's build id), or `oneios-tool image tweaks` will not
 # place it; the GPU addon is the same bundle as a kernelkc.gpuaddon sidecar (oneios-tool phone addon).
@@ -34,10 +41,53 @@ on:
         description: 'Internal: runner-starvation retry counter set by this workflow, not by hand'
         required: false
         default: '0'
+      expected_ref:
+        description: 'Branch that must be selected in "Use workflow from"; the run fails on any other ref'
+        required: false
+        default: 'fix/turnip-vulkan-enumeration-diagnostics'
+      expected_sha:
+        description: 'Optional full 40-hex commit that must be checked out (empty accepts any commit of expected_ref)'
+        required: false
+        default: ''
 permissions:
   contents: read
 jobs:
+  # Cheap ref gate on ubuntu-latest: a manual dispatch on the wrong branch fails here, before a scarce macOS
+  # runner is requested. workflow_call (release.yml) is not gated: expected_ref is only a workflow_dispatch input.
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enforce the expected branch and commit (manual dispatch)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EXPECTED_REF: ${{ inputs.expected_ref }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          echo "Event: $EVENT_NAME; ref: GITHUB_REF=$GITHUB_REF GITHUB_REF_NAME=$GITHUB_REF_NAME GITHUB_SHA=$GITHUB_SHA"
+          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            echo "Not a manual dispatch: the ref gate is skipped (workflow_call uses its caller's ref)."
+            exit 0
+          fi
+          echo "Required: expected_ref='${EXPECTED_REF:-}' expected_sha='${EXPECTED_SHA:-}'"
+          if [ -n "${EXPECTED_REF:-}" ] && [ "$GITHUB_REF_NAME" != "$EXPECTED_REF" ]; then
+            echo "::error::GitHub is running ref '$GITHUB_REF_NAME' ($GITHUB_REF) at $GITHUB_SHA, but this dispatch requires '$EXPECTED_REF'. The Branches page does not choose the workflow ref: open Actions -> metal-plugin -> Run workflow and select '$EXPECTED_REF' in the 'Use workflow from' dropdown. To build a different ref deliberately, set expected_ref to it."
+            exit 1
+          fi
+          if [ -n "${EXPECTED_SHA:-}" ]; then
+            if ! printf '%s' "$EXPECTED_SHA" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+              echo "::error::expected_sha must be a full 40-hex commit, got '$EXPECTED_SHA'."
+              exit 1
+            fi
+            if [ "$GITHUB_SHA" != "$EXPECTED_SHA" ]; then
+              echo "::error::This dispatch must check out $EXPECTED_SHA, but GitHub is running $GITHUB_SHA on '$GITHUB_REF_NAME'. Update expected_sha or select the commit's branch in 'Use workflow from'."
+              exit 1
+            fi
+          fi
+          echo "Ref preflight passed: building $GITHUB_REF_NAME at $GITHUB_SHA"
   build:
+    needs: preflight
     # xcode-27 is the only standard hosted image with Xcode 27 and its iPhoneOS 27 SDK (macos-26 stops at
     # Xcode 26.6); the plug-in is built for the iOS 27 guest, so an SDK-26 fallback would link it against
     # the wrong stubs. `macos-26` was never acquired in three dispatches (15 min each, runner_name empty),
@@ -55,7 +105,8 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "ref=${GITHUB_REF} sha=${GITHUB_SHA} event=${GITHUB_EVENT_NAME} run=${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}"
+            echo "ref=${GITHUB_REF} ref_name=${GITHUB_REF_NAME} sha=${GITHUB_SHA} event=${GITHUB_EVENT_NAME} run=${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}"
+            echo "workflow_ref=${GITHUB_WORKFLOW_REF:-none} head_ref=${GITHUB_HEAD_REF:-none} base_ref=${GITHUB_BASE_REF:-none}"
             echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
             sw_vers
             echo "arch: $(uname -m)"
@@ -66,6 +117,8 @@ jobs:
             echo "disk: $(df -h / | tail -1)"
           } | tee "$RUNNER_TEMP/runner-diagnostics.txt"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
       - name: Restore executable bits (an upload drops them)
         # git grep -z: macOS's grep has no -Z, so the old ls-files|xargs grep pipeline handed chmod one
         # newline-joined name and the step failed on every runner.
@@ -125,6 +178,18 @@ jobs:
           # Do not set IOS_CLANG here: scripts/ios/env.sh defaults it to Xcode's Apple clang 21, which is the
           # LLVM 21 compiler the plug-in is built and checked with. Homebrew's `llvm` is 23.1.6 now and pointing
           # IOS_CLANG at it silently replaced the compiler (and the build record's clang) in the 2026-12-09 run.
+      - name: Verify llvm-as is on PATH
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          # GITHUB_PATH from the Homebrew step applies from this step on. Homebrew's llvm is keg-only, and without
+          # this check the build failed only at the fixtures with "No such file or directory (os error 2)".
+          llvm_as=$(command -v llvm-as) || {
+            echo "::error::llvm-as is not in PATH after installing Homebrew's llvm (keg-only). Add '$(brew --prefix llvm)/bin' to GITHUB_PATH."
+            exit 1
+          }
+          echo "llvm-as: $llvm_as"
+          "$llvm_as" --version | sed -n '1p'
       - name: Build dependencies for the pinned sources
         timeout-minutes: 15
         run: |
@@ -150,6 +215,18 @@ jobs:
           kernel/fetch.sh Droid-VM-UniXNU
           scripts/setup/get-references.sh NativeMetal NativeAdreno NativeMobileDisplay AdrenoPM4 metal2vulkan mesa-droidvm
           scripts/setup/get-references.sh -l
+      - name: Verify the Metal RT fixture inputs
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          # rt_manifest() assembles exactly these three .ll files; report the full path and size before the long build.
+          for fixture in \
+            external/metal2vulkan/crates/metal2vulkan-validation/fixtures/public/examples/runtime_examples.ll \
+            external/metal2vulkan/crates/metal2vulkan-validation/fixtures/public/kernel_function_constant_gate_fold.ll \
+            external/NativeMetal/shaders/scanout_convert.ll; do
+            [ -s "$fixture" ] || { echo "::error::Missing Metal RT fixture input: $PWD/$fixture"; exit 1; }
+            echo "fixture: $PWD/$fixture ($(wc -c < "$fixture" | tr -d ' ') bytes)"
+          done
       - name: Check the toolchain (the image's custom stubs are optional)
         timeout-minutes: 5
         run: |
@@ -252,10 +329,11 @@ jobs:
   # dispatches the workflow again with `attempt` incremented. `attempt` 0 and 1 may retry; 2 is final and fails
   # with the reason. A build that had a runner (success or real failure) is never re-dispatched.
   retry-starvation:
-    needs: build
+    needs: [preflight, build]
     # Deliberately not conditioned on needs.build.result: whether the job was cancelled by starvation is decided
     # below from the job's runner_id and steps, which is the only signal that separates it from a real failure.
-    if: always() && github.event_name == 'workflow_dispatch'
+    # preflight must have passed, or a wrong-ref failure would look like a skipped build and be re-dispatched.
+    if: always() && github.event_name == 'workflow_dispatch' && needs.preflight.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -270,6 +348,8 @@ jobs:
           REF: ${{ github.ref_name }}
           TARGET: ${{ inputs.target }}
           ATTEMPT: ${{ inputs.attempt }}
+          EXPECTED_REF: ${{ inputs.expected_ref }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
           set -euo pipefail
           attempt=${ATTEMPT:-0}
@@ -302,7 +382,8 @@ jobs:
               fi
               next=$(( attempt + 1 ))
               body=$(jq -n --arg ref "$REF" --arg target "$TARGET" --arg attempt "$next" \
-                '{ref: $ref, inputs: {target: $target, attempt: $attempt}}')
+                --arg expected_ref "$EXPECTED_REF" --arg expected_sha "$EXPECTED_SHA" \
+                '{ref: $ref, inputs: {target: $target, attempt: $attempt, expected_ref: $expected_ref, expected_sha: $expected_sha}}')
               echo "Dispatching metal-plugin on $REF for '$TARGET' (attempt $next): $body"
               gh api --method POST "repos/$REPO/actions/workflows/metal-plugin.yml/dispatches" --input - <<<"$body" || {
                 echo "::error::The runner was never acquired, and re-dispatching the workflow failed (the token needs actions: write; set METAL_DISPATCH_TOKEN if the repository's GITHUB_TOKEN cannot dispatch). Dispatch it by hand on $REF with target '$TARGET'."

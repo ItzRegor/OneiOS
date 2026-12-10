@@ -243,7 +243,7 @@ The runtime job does not build or download the optional guest plug-ins.
 | a pull request, a push to `main` | `checks` always; `host-tests` + `runtime` when non-app/non-doc paths change; `apk` + `apk-macos` only when `app/` (or APK CI scripts) change; docs-only changes run `checks` only | nothing (the runtime package and APK are Actions artifacts) |
 | a tag `vN.N.N` or `vN.N.N-suffix` on `main` | all build jobs (skipped if `release.sh` already published that tag) | the runtime and the APK on the release of the tag |
 | a dispatch on `main` (Actions, "build and release", Run workflow; inputs `version` and `both` / `runtime only` / `apk only`) | `checks` plus runtime (`host-tests` + `runtime`) and/or `apk` (+ `apk-macos`) as selected | the release `v<version>`, its tag made at the dispatched commit when missing |
-| a dispatch of `metal-plugin` (Actions; input `target`, default `iPhone18,2 24A446`) | the selected Metal plug-in on `xcode-27`; a job cancelled before a runner was assigned is re-dispatched up to twice | no release; a separate Actions artifact |
+| a dispatch of `metal-plugin` (Actions; inputs `target`, default `iPhone18,2 24A446`, and `expected_ref` / `expected_sha`) | the selected Metal plug-in on `xcode-27`; a manual run from another ref fails before checkout, and a job cancelled before a runner was assigned is re-dispatched up to twice | no release; a separate Actions artifact |
 
 - **plan**: decides whether the run releases, the version (`0.0.0-ci` when not), what it builds, and `refs_key` (the
   pinned `virglrenderer` + `XnuPrelink` commits for reference caching). For a pull request or a branch push, it
@@ -256,12 +256,17 @@ The runtime job does not build or download the optional guest plug-ins.
   `bash -n` and `shellcheck -S error`; and `cargo fmt --all --check` across `runtime`, `tools/oneios-tool`,
   `tools/oneios-gui`, and `tools/sapd`.
 - **metal-plugin**: manual-only Xcode 27 build on `xcode-27`, dispatchable on any branch (`workflow_dispatch` with a
-  `ref`, and reusable through `workflow_call`). It fetches the pinned public sources, builds
+  `ref`, and reusable through `workflow_call`). A manual dispatch checks `expected_ref` and the optional `expected_sha`
+  before checkout, so a run started on another branch (for example `main` selected by mistake; the Branches page does not
+  choose the workflow ref) fails at once and names the branch to select in `Use workflow from`; `workflow_call` is not
+  gated. It fetches the pinned public sources, builds
   `NativeAdrenoMetal.bundle`, its `.gpuaddon` sidecar and the capture plug-in for the selected target, and uploads the
   bundle, build record, check report, capture plug-in, SHA-256 manifest, build log and the runner diagnostics as a
   separate artifact. It has no guest image-set input, so it accepts the absence of the image-specific linker stubs and
   uses Xcode's SDK stubs; missing Xcode SDK or linker requirements fail before the build. The target must have a
-  checked-in hooks file before any toolchain fetch. The runner gate is hard: the job fails unless the iPhoneOS SDK is
+  checked-in hooks file before any toolchain fetch. Homebrew's `llvm` is keg-only, so its `bin` is added to `GITHUB_PATH`
+  and a preflight runs `llvm-as --version` and checks the three Metal RT `.ll` inputs (the build repeats both with full
+  paths); the fixtures stay three, never skipped. The runner gate is hard: the job fails unless the iPhoneOS SDK is
   27 or newer, instead of silently lowering the deployment target and linking against SDK 26 stubs, and the build runs
   with the `rt` runtime. A successful run verifies the target marker, arm64e binaries with `minos 27.0`, Apple clang in
   the build record, the Mach-O check, the sidecar and the capture plug-in. `xcode-27` is hosted with tight macOS arm64

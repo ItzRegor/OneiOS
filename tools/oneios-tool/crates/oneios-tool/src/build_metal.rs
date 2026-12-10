@@ -723,6 +723,22 @@ fn rt_manifest(root: &Path, work: &Path, source: &Path, jobs: usize) -> Result<(
     job::step("Metal RT fixtures");
     let bridge = work.join("bridge");
     fs::create_dir_all(&bridge)?;
+    // Resolve llvm-as once, before any fixture: a missing executable made run 48637220961 report only
+    // "assemble Metal RT fixture: No such file or directory (os error 2)" for the first of three files.
+    // Homebrew's llvm is keg-only, so the workflow must add "$(brew --prefix llvm)/bin" to GITHUB_PATH.
+    let llvm_as = find_tool("llvm-as").ok_or_else(|| {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        format!(
+            "metal-rt: no executable llvm-as in PATH; the Metal RT fixtures need LLVM's assembler. \
+             Homebrew's llvm is keg-only: add \"$(brew --prefix llvm)/bin\" to PATH. PATH={}",
+            path.to_string_lossy()
+        )
+    })?;
+    let version = output_text(Command::new(&llvm_as).arg("--version"), &format!("{} --version", llvm_as.display()))?;
+    println!("metal-rt: llvm-as at {}:", llvm_as.display());
+    for line in version.lines() {
+        println!("metal-rt:   {line}");
+    }
     let fixtures = [
         (
             source.join("crates/metal2vulkan-validation/fixtures/public/examples/runtime_examples.ll"),
@@ -734,12 +750,23 @@ fn rt_manifest(root: &Path, work: &Path, source: &Path, jobs: usize) -> Result<(
         ),
         (root.join("external/NativeMetal/shaders/scanout_convert.ll"), bridge.join("scanout_convert.air")),
     ];
+    let missing: Vec<String> =
+        fixtures.iter().filter(|(input, _)| !input.is_file()).map(|(input, _)| input.display().to_string()).collect();
+    if !missing.is_empty() {
+        return Err(format!("metal-rt: missing Metal RT fixture input(s): {}", missing.join(", ")).into());
+    }
+    for (input, output) in &fixtures {
+        println!("metal-rt: fixture {} -> {}", input.display(), output.display());
+    }
     let progress = job::Progress::new("Metal RT fixtures", "fixtures", fixtures.len() as u64);
     rayon::ThreadPoolBuilder::new().num_threads(jobs).build()?.install(|| {
         fixtures.par_iter().try_for_each(|(input, output)| -> Result<()> {
-            let mut command = Command::new("llvm-as");
+            let mut command = Command::new(&llvm_as);
             command.arg("-o").arg(output).arg(input);
-            checked(&mut command, "assemble Metal RT fixture")?;
+            output_checked(
+                &mut command,
+                &format!("{} -o {} {}", llvm_as.display(), output.display(), input.display()),
+            )?;
             progress.add(1);
             Ok(())
         })

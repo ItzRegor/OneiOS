@@ -6,7 +6,7 @@ use super::{boxed, copy_out, e, get, guard, release};
 use crate::indices::Indices;
 use metal2vulkan_runtime as rt;
 use std::collections::BTreeSet;
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
@@ -139,11 +139,12 @@ pub fn open(loader: &str, cache: Option<&str>) -> Result<NmbDevice, String> {
         let (_, raw) = instance.raw();
         // SAFETY: physical was returned by this instance's Vulkan enumeration.
         let properties = unsafe { raw.get_physical_device_properties(physical.raw()) };
+        // ash's generated `PhysicalDeviceType` has no `Debug`: print the raw VK_PHYSICAL_DEVICE_TYPE_* value.
         let identity = format!(
-            "{name} [vendor={:#06x}, device={:#06x}, type={:?}, api={:#010x}, driver={:#010x}]",
+            "{name} [vendor={:#06x}, device={:#06x}, type={}, api={:#010x}, driver={:#010x}]",
             properties.vendor_id,
             properties.device_id,
-            properties.device_type,
+            properties.device_type.as_raw(),
             properties.api_version,
             properties.driver_version
         );

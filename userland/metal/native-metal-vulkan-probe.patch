@@ -1,6 +1,14 @@
 diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
 --- a/NativeAdrenoMetalPlugin.mm
 +++ b/NativeAdrenoMetalPlugin.mm
+@@ -10,6 +10,7 @@
+ #import <Foundation/Foundation.h>
++#include <os/log.h>
+ #include <pthread.h>
+ #include <thread>
+ #include <dlfcn.h>
+ #if __has_feature(ptrauth_calls)
+ #include <ptrauth.h>
 @@ -33,7 +33,7 @@
  // returns 8-12 ms after its commit through a virtual GPU. The option's index is found by its name (CAGetDebugOptionEnvVariableName;
  // 200 in iPadOS 27's QuartzCore, 198 in macOS 27's), so a QuartzCore that numbers its options otherwise is not given another one.

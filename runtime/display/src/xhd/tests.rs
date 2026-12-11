@@ -1314,6 +1314,46 @@ fn test_present_in_flight_and_release() {
     assert!(ahb.st().closed && window.posted().is_empty());
 }
 
+/// An unsignalled release fence is a hard stop: do not call AHardwareBuffer_lock with fence=-1 while the
+/// compositor may still own the buffer. Give up the AHB path after the bounded wait and use the window instead.
+#[test]
+fn test_present_release_fence_timeout_falls_back_without_native_lock() {
+    let window = FakeLayer::new(3, 0, usize::MAX, PW, PH);
+    let ahb = FakeAhb::working();
+    ahb.st().hold = true;
+    let p = present::Present::new(&window, ahb.clone(), FORMAT_BGRX, None);
+    p.set_in_flight_wait(std::time::Duration::from_millis(50));
+    run::Layer::set_geometry(&p, PW, PH, BUFFER_BGRA_8888);
+
+    // Slot 0 is latched on screen.
+    present_frame(&p, OPTION_PRESENT_AHB, Rect::whole(PW, PH), 0);
+    ahb.st().held.remove(0)(None);
+
+    // Replacing slot 0 returns an unsignalled release fence for it.
+    present_frame(&p, OPTION_PRESENT_AHB, Rect::whole(PW, PH), 1);
+    let (release, keep_unsignalled) = FakeAhb::fence(false);
+    ahb.st().held.remove(0)(Some(release));
+
+    // A third slot is available, leaving slot 0 next in round-robin order.
+    present_frame(&p, OPTION_PRESENT_AHB, Rect::whole(PW, PH), 2);
+    ahb.st().held.remove(0)(None);
+    assert_eq!(ahb.st().locks, 3);
+
+    let start = sys::now_us();
+    present_frame(&p, OPTION_PRESENT_AHB, Rect::whole(PW, PH), 3);
+    let waited = sys::now_us() - start;
+
+    assert!(!p.is_ahb(), "an overdue release fence abandons the write-only path");
+    assert_eq!(ahb.st().locks, 3, "never call the native lock for a buffer still owned by the compositor");
+    assert_eq!(window.posted().len(), 1, "the timed-out frame goes through the window path");
+    assert!((180_000..800_000).contains(&waited), "the release-fence wait is bounded: {waited} us");
+    assert_eq!(p.wait_counters(), (0, 0, 1, 1), "this was a release-fence timeout");
+
+    drop(keep_unsignalled);
+    drop(p);
+    assert!(ahb.st().closed);
+}
+
 /// A lock or a post refused later on: the window from then on, with the dataspace the child had.
 #[test]
 fn test_present_gives_up() {
@@ -1459,6 +1499,7 @@ fn test_present_timeout_falls_back_to_window() {
     assert!(ahb.st().closed);
     assert_eq!(ahb.st().posts.len(), 2, "no third post corrupted an in-flight AHB slot");
     assert_eq!(window.posted().len(), 1, "the timed-out frame went through the window path");
+    assert_eq!(p.wait_counters(), (1, 1, 0, 0), "this was an in-flight timeout, not a release-fence timeout");
 
     for done in std::mem::take(&mut ahb.st().held) {
         done(None);

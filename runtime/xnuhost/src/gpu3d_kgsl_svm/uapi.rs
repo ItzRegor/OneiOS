@@ -323,7 +323,11 @@ impl ProbeInfo {
         le::put_u32(&mut out, cap::GPU_ID, self.gpu_id);
         le::put_u32(&mut out, cap::GMEM_SIZE, self.gmem_size);
         le::put_u64(&mut out, cap::GMEM_BASE, self.gmem_base);
-        le::put_u64(&mut out, cap::CHIP_ID, self.chip_id);
+        // Pass KGSL's full chip id to Turnip. In particular, Mesa's FD730 table
+        // matches 0x07030001 exactly (its GPUId has no numeric gpu_id), so
+        // clearing the low revision byte here makes Adreno 730 disappear from
+        // vkEnumeratePhysicalDevices even though KGSL itself works.
+        le::put_u64(&mut out, cap::CHIP_ID, self.raw_chip_id);
         le::put_u32(&mut out, cap::MAX_FREQ, 0);
         le::put_u32(&mut out, cap::HIGHEST_BANK_BIT, self.highest_bank_bit);
         le::put_u64(&mut out, cap::UBWC_SWIZZLE, 0);
@@ -825,6 +829,14 @@ mod tests {
     }
 
     #[test]
+    fn adreno_730_capset_preserves_turnip_chip_revision() {
+        let info = ProbeInfo { chip_id: 0x0703_0000, raw_chip_id: 0x0703_0001, gpu_id: 730, ..ProbeInfo::default() };
+        let bytes = info.encode_capset(1);
+        assert_eq!(le::u32(&bytes, cap::GPU_ID), 730);
+        assert_eq!(le::u64(&bytes, cap::CHIP_ID), 0x0703_0001);
+    }
+
+    #[test]
     fn capset_layout_and_encode() {
         assert_eq!(CAPSET_SIZE, 160);
         assert_eq!(VIRTGPU_CAP_BOOL_FALSE, 0xffff_ffff);
@@ -860,7 +872,8 @@ mod tests {
         assert_eq!(le::u32(&bytes, cap::GPU_ID), 610);
         assert_eq!(le::u32(&bytes, cap::GMEM_SIZE), 256 << 10);
         assert_eq!(le::u64(&bytes, cap::GMEM_BASE), 0x0010_0000);
-        assert_eq!(le::u64(&bytes, cap::CHIP_ID), 0x0601_0000);
+        // Preserve the full KGSL chip ID for Mesa's explicit chip-id table entries.
+        assert_eq!(le::u64(&bytes, cap::CHIP_ID), 0x0601_0001);
         assert_eq!(le::u32(&bytes, cap::MAX_FREQ), 0);
         assert_eq!(le::u32(&bytes, cap::HIGHEST_BANK_BIT), 14);
         assert_eq!(le::u64(&bytes, cap::UBWC_SWIZZLE), 0);

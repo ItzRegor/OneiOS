@@ -4,6 +4,7 @@
 # is committed). Manual run only; download the artifact and stage it on the phone.
 #
 #   Actions -> metal-plugin -> Run workflow, target "iPhone18,2 24A446"
+# Push events have no target input: they intentionally build 24A446, matching the default kernel/image.
 #
 # What it builds, and why the flags: docs/gpu.md section 7, userland/metal/build.sh. The bundle's
 # oneios-target must be the guest's (the image set's build id), or `oneios-tool image tweaks` will not
@@ -12,9 +13,20 @@ name: metal-plugin
 on:
   # Temporary push trigger so this runner/toolchain correction starts immediately.
   push:
-    branches: [main]
+    branches: [main, fix/s22-adreno730-gpu-display-20261210]
     paths:
       - .github/workflows/metal-plugin.yml
+      - runtime/display/src/xhd/present.rs
+      - runtime/display/src/xhd/tests.rs
+      - runtime/xnuhost/src/gpu3d_kgsl_svm.rs
+      - runtime/xnuhost/src/gpu3d_kgsl_svm/uapi.rs
+      - runtime/xnuhost/src/session.rs
+      - runtime/xnuhost/src/session/board.rs
+      - tools/oneios-tool/crates/oneios-tool/src/build_metal.rs
+      - userland/metal/rt/RtSwitches.inc
+      - userland/metal/rt/bridge/src/abi/device.rs
+      - userland/metal/trace-turnip-init.patch
+      - userland/metal/native-metal-vulkan-probe.patch
   workflow_dispatch:
     inputs:
       target:
@@ -40,7 +52,7 @@ jobs:
         run: git grep -zIl -e '^#!' | xargs -0 -r chmod +x
       - name: Validate the requested guest target before fetching toolchains
         env:
-          ONEIOS_METAL_TARGET: ${{ inputs.target }}
+          ONEIOS_METAL_TARGET: ${{ inputs.target || 'iPhone18,2 24A446' }}
         run: |
           set -euo pipefail
           target_slug=${ONEIOS_METAL_TARGET/ /-}
@@ -132,7 +144,7 @@ jobs:
       - name: Build the bundle and the GPU addon
         timeout-minutes: 120
         env:
-          ONEIOS_METAL_TARGET: ${{ inputs.target }}
+          ONEIOS_METAL_TARGET: ${{ inputs.target || 'iPhone18,2 24A446' }}
           JOBS: '6'
         run: |
           set -euo pipefail
@@ -140,7 +152,7 @@ jobs:
           tools/oneios-tool/target/release/oneios-tool build guest metal --build "${ONEIOS_METAL_TARGET##* }" --out out/userland 2>&1 | tee metal-build.log
       - name: Verify the target-tagged bundle and GPU addon
         env:
-          ONEIOS_METAL_TARGET: ${{ inputs.target }}
+          ONEIOS_METAL_TARGET: ${{ inputs.target || 'iPhone18,2 24A446' }}
         run: |
           set -euo pipefail
           bundle=out/userland/NativeAdrenoMetal.bundle

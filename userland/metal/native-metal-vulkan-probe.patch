@@ -1,0 +1,103 @@
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -10,6 +10,7 @@
+ #import <Foundation/Foundation.h>
++#include <os/log.h>
+ #include <pthread.h>
+ #include <thread>
+ #include <dlfcn.h>
+ #if __has_feature(ptrauth_calls)
+ #include <ptrauth.h>
+@@ -33,7 +33,7 @@
+ // returns 8-12 ms after its commit through a virtual GPU. The option's index is found by its name (CAGetDebugOptionEnvVariableName;
+ // 200 in iPadOS 27's QuartzCore, 198 in macOS 27's), so a QuartzCore that numbers its options otherwise is not given another one.
+ __attribute__((constructor)) static void tripleBufferFromBootArgs() {
+-    char args[1024] = {};
++    char args[4096] = {};
+     size_t size = sizeof(args) - 1;
+     if (strcmp(getprogname(), "backboardd") || sysctlbyname("kern.bootargs", args, &size, nullptr, 0) || !strstr(args, "ca-triple-buffer=1"))
+         return;
+@@ -113,7 +113,7 @@
+ // tablet drew light blue blocks. Here the byte stays 1 and only this branch is made a NOP, so the framebuffer is chosen as on a real device and
+ // nothing else changes. Marks 0x6E40 unreadable, 0x6E41 other instruction, 0x6E42 patched, 0x6E50|stage failures.
+ static bool bootArgSet(const char *key) {
+-    char args[1100] = {};
++    char args[4096] = {};
+     size_t size = sizeof args - 1;
+     return sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0 && strstr(args, key);
+ }
+@@ -234,6 +234,25 @@
+                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(part) * 4 * NSEC_PER_SEC),
+                                dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{streamText(*target, row.c_str());});
+             }
++    }
++}
++
++// Sends a complete initialization failure through the GPU text channel. The channel carries 63 characters per row;
++// continuation rows are delayed so the phone's periodic diagnostics cannot overwrite them before they are sampled.
++static void streamLongDetail(Gpu &gpu, const char *label, const char *detail) {
++    if (!detail) detail = "";
++    constexpr size_t first = 46;
++    const size_t length = strlen(detail);
++    char text[64] = {};
++    snprintf(text, sizeof text, "%.14s %.46s", label, detail);
++    streamText(gpu, text);
++    if (length <= first) return;
++    const char *tag = !strncmp(label, "PUB", 3) ? "PUB" : "ERR";
++    for (unsigned part = 1, at = first; part <= 6 && at < length; ++part, at += 46) {
++        std::string row = std::string(tag) + std::to_string(part) + " " + std::string(detail + at).substr(0, 46);
++        Gpu *target = &gpu;
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(part) * 4 * NSEC_PER_SEC),
++                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{streamText(*target, row.c_str());});
+     }
+ }
+ // Each process's own render passes, as its Turnip recorded them (NativeBridgeMetalFrontend.mm): the slowest one's size, format and draw
+@@ -389,6 +408,27 @@
+         if (tried) return device;
+         tried = true;
+         exceptiondiag::start(); // the throw site of an uncaught exception, for the kernel's THROW row (ExceptionDiag.h)
++        // Apply Vulkan backend selectors at the device-open boundary, in the process that dlopens Turnip.
++        {
++            char args[4096] = {};
++            size_t size = sizeof(args) - 1;
++            const int status = sysctlbyname("kern.bootargs", args, &size, nullptr, 0);
++            if (status == 0) {
++                const auto hasWord = [&args](const char *word) {
++                    const size_t n = strlen(word);
++                    for (const char *at = strstr(args, word); at; at = strstr(at + 1, word))
++                        if ((at == args || at[-1] == ' ') && (at[n] == 0 || at[n] == ' ')) return true;
++                    return false;
++                };
++                if (hasWord("oneios-vk-init=1")) setenv("ONEIOS_VK_INIT", "1", 1);
++                if (hasWord("oneios-vk-virtgpu=1")) setenv("TU_DARWIN_VIRTGPU", "1", 1);
++                else if (hasWord("oneios-vk-virtgpu=0")) setenv("TU_DARWIN_VIRTGPU", "0", 1);
++                os_log(OS_LOG_DEFAULT, "OneiOS Vulkan selectors: bootargs=ok init=%{public}s virtgpu=%{public}s",
++                       getenv("ONEIOS_VK_INIT") ?: "0", getenv("TU_DARWIN_VIRTGPU") ?: "default");
++            } else {
++                os_log_error(OS_LOG_DEFAULT, "OneiOS Vulkan selectors: kern.bootargs read failed, status=%d", status);
++            }
++        }
+         // No concurrent binning in any Metal process: with it BV ran ahead of BR and the two stopped waiting on each other inside a pass
+         // (int-261p, int-262, and in system memory int-265). Without it Turnip's autotune picks tile memory (GMEM) or system memory per
+         // pass: i553 forced system memory for every pass, the GPU busy 19 % at 680 MHz. A tile store writes whole 16x4 blocks, which the
+@@ -400,7 +440,7 @@
+         }
+         // sheng-tu-debug=<flags>: TU_DEBUG for every Metal process (an experiment: sysmem renders without GMEM load and store, gmem always with them).
+         {
+-            char args[1100] = {};
++            char args[4096] = {};
+             size_t size = sizeof args - 1;
+             if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0)
+                 if (const char *at = strstr(args, "sheng-tu-debug=")) {
+@@ -624,9 +664,7 @@
+         }
+         if (!device) {
+             gpu->mark(0x68f2);
+-            char text[64];
+-            snprintf(text, sizeof text, "PUB no device: %.40s", nmb_last_error());
+-            streamText(*gpu, text);
++            streamLongDetail(*gpu, "PUB no device:", nmb_last_error());
+             return nil;
+         }
+         gpu->mark(0x6802);

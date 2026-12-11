@@ -113,7 +113,7 @@ __attribute__((constructor)) static void rtSwitches() {
     const bool renderServer = name && !strcmp(name, "backboardd");
     char compression[160];
     const unsigned disabled = disableAppleCompression(renderServer, compression, sizeof compression);
-    char args[1024] = {};
+    char args[4096] = {};
     size_t size = sizeof(args) - 1;
     const bool haveArgs = (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0);
     if (haveArgs && bootWord(args, "oneios-vk-init=1")) setenv("ONEIOS_VK_INIT", "1", 1);

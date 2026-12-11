@@ -767,6 +767,17 @@ impl Session {
             }
         }
         let have_3d = gpu.is_some();
+        // The KGSL Metal path also needs the guest GOP hand-off: without this switch,
+        // NativeGOPPresenter never publishes its hand-off endpoint and the plugin's
+        // NGP_METHOD_MODE call returns kIOReturnNotReady (P2). Keep it off for 2D
+        // and for the separate amdgpu backend, whose scanout path is different.
+        if have_3d && kgsl && !config.boot_args.split_whitespace().any(|w| w == "sheng-fb-gpu=1") {
+            if add_boot_arg(&mut config.boot_args, "sheng-fb-gpu=1").is_ok() {
+                logi!("gpu: KGSL: enabled sheng-fb-gpu=1 for the Metal scanout hand-off");
+            } else {
+                logi!("gpu: KGSL: no room for sheng-fb-gpu=1; Metal scanout will use the display driver's fallback");
+            }
+        }
         if !have_3d {
             // No renderer: no Metal accelerator either (config::two_d_metal_off), so backboardd composites on the CPU
             // instead of holding a Metal device that refuses every open.

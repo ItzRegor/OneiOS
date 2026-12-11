@@ -1341,11 +1341,147 @@ fn parse_gpu_fault(line: &str, pid: u32) -> Option<u64> {
     (after.parse::<u32>().ok()? == pid).then_some(addr)
 }
 
+/// An owned snapshot of a mapped SVM BO used by the one-shot fault-pointer scan.
+///
+/// The Arc keeps the KGSL allocation and CPU mapping alive after the State mutex is released.
+struct FaultScanCandidate {
+    owner: String,
+    res_id: Option<u32>,
+    bo_iova: u64,
+    alloc_size: u64,
+    svm: Arc<SvmMapping>,
+}
+
+/// Snapshot all active, retired, and quarantined mappings while the State mutex is held.
+fn fault_scan_candidates(st: &State) -> Vec<FaultScanCandidate> {
+    let mut candidates = Vec::new();
+    for (&ctx_id, c) in &st.ctx {
+        let owner = format!("ctx{ctx_id}({})", c.name);
+        for (&res_id, bo) in &c.objects {
+            if let Some(svm) = bo.svm.as_ref() {
+                if svm.ptr != 0 && svm.mmapsize >= 8 {
+                    candidates.push(FaultScanCandidate {
+                        owner: owner.clone(),
+                        res_id: Some(res_id),
+                        bo_iova: bo.iova,
+                        alloc_size: bo.alloc_size,
+                        svm: svm.clone(),
+                    });
+                }
+            }
+        }
+        for svm in &c.retired_mappings {
+            if svm.ptr != 0 && svm.mmapsize >= 8 {
+                candidates.push(FaultScanCandidate {
+                    owner: format!("{owner}/retired"),
+                    res_id: None,
+                    bo_iova: svm.iova,
+                    alloc_size: svm.size,
+                    svm: svm.clone(),
+                });
+            }
+        }
+    }
+    for (&id, svm) in &st.quarantine {
+        if svm.ptr != 0 && svm.mmapsize >= 8 {
+            candidates.push(FaultScanCandidate {
+                owner: format!("quarantine kgsl_memid={id}"),
+                res_id: None,
+                bo_iova: svm.iova,
+                alloc_size: svm.size,
+                svm: svm.clone(),
+            });
+        }
+    }
+    candidates
+}
+
+/// Search a snapshot of SVM BOs for the faulting GPU VA and its page base.
+///
+/// This scan is opt-in and runs without the State mutex. The snapshot Arcs keep the mappings valid while it reads.
+fn scan_fault_va_references(candidates: &[FaultScanCandidate], addr: u64) -> String {
+    if std::env::var("ONEIOS_KGSL_SVM_FAULT_SCAN").ok().as_deref() != Some("1") {
+        return "pointer scan disabled (set ONEIOS_KGSL_SVM_FAULT_SCAN=1 to enable)".to_owned();
+    }
+
+    const MAX_SCAN_BYTES: u64 = 512 * 1024 * 1024;
+    const MAX_HITS: usize = 16;
+
+    let page = addr & !(PAGE_SIZE - 1);
+    let mut order: Vec<usize> = (0..candidates.len()).collect();
+    // Small descriptor and command BOs first; if the cap is reached, they are the most useful evidence.
+    order.sort_by_key(|&i| candidates[i].alloc_size);
+
+    let mut remaining = MAX_SCAN_BYTES;
+    let mut scanned = 0u64;
+    let mut skipped = 0u64;
+    let mut hits = Vec::new();
+    for index in order {
+        let candidate = &candidates[index];
+        if remaining == 0 {
+            skipped = skipped.saturating_add(candidate.alloc_size);
+            continue;
+        }
+        let len = candidate.alloc_size.min(candidate.svm.mmapsize).min(remaining);
+        let Ok(len) = usize::try_from(len) else { continue };
+        if len < 8 {
+            continue;
+        }
+        // SAFETY: the candidate owns an Arc<SvmMapping>; its mapping stays alive for this scan and
+        // len is bounded by both the BO allocation and the mapped length.
+        let bytes = unsafe { std::slice::from_raw_parts(candidate.svm.ptr as *const u8, len) };
+        let mut off = 0usize;
+        while off + 8 <= bytes.len() {
+            let value = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
+            if value == addr || value == page {
+                let kind = if value == addr { "exact" } else { "page" };
+                let res = candidate.res_id.map_or_else(|| "n/a".to_owned(), |id| id.to_string());
+                hits.push(format!("{} res{} BO=0x{:x}+0x{off:x} {kind}", candidate.owner, res, candidate.bo_iova));
+                if hits.len() >= MAX_HITS {
+                    break;
+                }
+                // One match per BO is enough to identify the resource without flooding the log.
+                break;
+            }
+            off += 4;
+        }
+        scanned = scanned.saturating_add(len as u64);
+        remaining = remaining.saturating_sub(len as u64);
+        skipped = skipped.saturating_add(candidate.alloc_size.saturating_sub(len as u64));
+        if hits.len() >= MAX_HITS {
+            break;
+        }
+    }
+
+    if hits.is_empty() {
+        format!(
+            "pointer scan: no exact/page-base reference in active/retired/quarantined BOs (scanned {} MiB, skipped {} MiB)",
+            scanned >> 20,
+            skipped >> 20
+        )
+    } else {
+        format!("pointer scan: {} (scanned {} MiB, skipped {} MiB)", hits.join(", "), scanned >> 20, skipped >> 20)
+    }
+}
+
 /// Marks every context with work on the GPU (and the owner of `addr`'s slice) as having taken a GPU page fault at
 /// `addr`, so their submits are refused; returns a description for the log line.
 fn note_gpu_fault(st: &mut State, addr: u64, va_start: u64, slice_size: u64) -> String {
     let slice = addr.checked_sub(va_start).map(|o| o / slice_size);
     let mut owner = String::from("no context");
+    let mut mapped_bo = String::from("no BO covers fault VA");
+    for (&id, c) in st.ctx.iter() {
+        for (&res_id, bo) in &c.objects {
+            if bo.svm.is_some() && bo.iova != 0 && addr >= bo.iova && addr - bo.iova < bo.alloc_size {
+                mapped_bo =
+                    format!("context {id} ({}) res_id={res_id} BO=[0x{:x}, +0x{:x})", c.name, bo.iova, bo.alloc_size);
+                break;
+            }
+        }
+        if mapped_bo != "no BO covers fault VA" {
+            break;
+        }
+    }
     let mut cut = Vec::new();
     for (&id, c) in st.ctx.iter_mut() {
         let owns = slice == Some(c.va_slice_idx as u64);
@@ -1359,7 +1495,7 @@ fn note_gpu_fault(st: &mut State, addr: u64, va_start: u64, slice_size: u64) -> 
     }
     cut.sort();
     format!(
-        "slice {} ({owner}); submits refused from now on for {}",
+        "slice {} ({owner}); {mapped_bo}; submits refused from now on for {}",
         slice.map_or_else(|| "-".to_owned(), |s| s.to_string()),
         if cut.is_empty() { "none new".to_owned() } else { cut.join(", ") }
     )
@@ -1389,13 +1525,18 @@ fn watch_gpu_faults(st: Arc<Mutex<State>>, log: LogFn, va_start: u64, slice_size
             };
             let line = String::from_utf8_lossy(&buf[..n]);
             let Some(addr) = parse_gpu_fault(&line, pid) else { continue };
-            let (what, guard) = {
+            let scan_enabled = std::env::var("ONEIOS_KGSL_SVM_FAULT_SCAN").ok().as_deref() == Some("1");
+            let (what, candidates, guard) = {
                 let mut g = st.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                (note_gpu_fault(&mut g, addr, va_start, slice_size), guards.map(&mut g, addr))
+                let what = note_gpu_fault(&mut g, addr, va_start, slice_size);
+                let candidates = if scan_enabled { fault_scan_candidates(&g) } else { Vec::new() };
+                (what, candidates, guards.map(&mut g, addr))
             };
+            // Keep the potentially large diagnostic read out of the renderer State mutex.
+            let references = scan_fault_va_references(&candidates, addr);
             let guard =
                 guard.map_or_else(|| "no guard".to_owned(), |(b, l)| format!("guard [0x{b:x}, +{} KiB)", l >> 10));
-            log(0, &format!("gpu: kgsl-svm: GPU page fault at 0x{addr:x}: {what}; {guard}"));
+            log(0, &format!("gpu: kgsl-svm: GPU page fault at 0x{addr:x}: {what}; {references}; {guard}"));
         }
     });
     if spawned.is_err() {
@@ -2089,6 +2230,7 @@ impl KgslSvm {
         let blob_id = le::u32(req, 36);
 
         let mut st = self.st();
+        let trace_gem = st.submits_period < 64;
         let c = st.ctx.get_mut(&ctx_id).ok_or(Errno(libc::EINVAL))?;
         let Some(alloc_size) = align_up_page(size).filter(|&s| s > 0) else {
             self.bump_async_error(c);
@@ -2100,6 +2242,12 @@ impl KgslSvm {
             return Err(Errno(libc::EINVAL));
         }
         c.pending_gems.insert(blob_id, PendingGem { iova, size, alloc_size, flags: flags & !MSM_BO_GUEST_ALLOC });
+        if trace_gem {
+            (self.log)(1, &format!(
+                "gpu: kgsl-svm: trace GEM_NEW ctx={ctx_id} ({}) slice=[0x{:x}, +0x{:x}) blob_id={blob_id} iova=0x{iova:x} size=0x{size:x} alloc=0x{alloc_size:x}",
+                c.name, c.va_slice_base, c.va_slice_size
+            ));
+        }
         Ok(None)
     }
 
@@ -2179,6 +2327,17 @@ impl KgslSvm {
         };
         if let Some(life) = ended {
             life.end();
+        }
+
+        if iova != 0 && self.st().submits_period < 64 {
+            let st = self.st();
+            if let Some(c) = st.ctx.get(&ctx_id) {
+                let alloc = c.objects.get(&res_id).map_or(0, |bo| bo.alloc_size);
+                (self.log)(1, &format!(
+                    "gpu: kgsl-svm: trace GEM_SET_IOVA ctx={ctx_id} ({}) res_id={res_id} iova=0x{iova:x} alloc=0x{alloc:x} slice=[0x{:x}, +0x{:x})",
+                    c.name, c.va_slice_base, c.va_slice_size
+                ));
+            }
         }
 
         match plan {
@@ -2444,7 +2603,9 @@ impl KgslSvm {
                     id: svm.id,
                     gpuaddr: bo.iova + u64::from(submit_offset),
                     size: u64::from(cmd_size),
-                    offset: u64::from(submit_offset),
+                    // Match Turnip's KGSL IB descriptors: fold the byte offset into gpuaddr
+                    // and leave the separate descriptor offset zero (used for profiling memobjs).
+                    offset: 0,
                     flags: KGSL_CMDLIST_IB,
                 });
             }
@@ -2520,6 +2681,39 @@ impl KgslSvm {
         }
         if up_stats.total_us > 0 {
             self.telemetry.up_us.fetch_add(up_stats.total_us, Ordering::Relaxed);
+        }
+
+        // Diagnostic-only trace: record the exact IB VAs and mapped BO ranges before KGSL sees a submit.
+        // This is deliberately bounded and does not alter allocation, synchronization, or command contents.
+        let trace_submit = self.st().submits_period < 64;
+        if trace_submit {
+            let st = self.st();
+            if let Some(c) = st.ctx.get(&ctx_id) {
+                (self.log)(1, &format!(
+                    "gpu: kgsl-svm: trace submit ctx={ctx_id} ({}) slice=[0x{:x}, +0x{:x}) queue={queue_id} fence={fence} IBs={}",
+                    c.name, c.va_slice_base, c.va_slice_size, kcmds.len()
+                ));
+                for (i, ib) in kcmds.iter().enumerate() {
+                    (self.log)(
+                        1,
+                        &format!(
+                            "gpu: kgsl-svm: trace IB ctx={ctx_id} index={i} iova=0x{:x} size=0x{:x} kgsl_memid={}",
+                            ib.gpuaddr, ib.size, ib.id
+                        ),
+                    );
+                }
+                for (&res_id, bo) in &c.objects {
+                    if bo.iova != 0 && bo.svm.is_some() {
+                        (self.log)(
+                            1,
+                            &format!(
+                                "gpu: kgsl-svm: trace BO ctx={ctx_id} res_id={res_id} iova=0x{:x} size=0x{:x}",
+                                bo.iova, bo.alloc_size
+                            ),
+                        );
+                    }
+                }
+            }
         }
 
         // A known fault address whose BO went away gets its guard back before the GPU runs again.
@@ -3694,14 +3888,19 @@ mod tests {
             }
         }));
 
-        h.gem_submit(1, 4, q, 7, &[(MSM_SUBMIT_BO_READ | MSM_SUBMIT_BO_WRITE, 11)], &[(0, 0, 16)]);
+        h.gem_submit(1, 4, q, 7, &[(MSM_SUBMIT_BO_READ | MSM_SUBMIT_BO_WRITE, 11)], &[(0, 16, 16)]);
         h.gpu.submit_fence(1, 1, 42).expect("submit_fence");
         h.gpu.waiter.flush_all();
 
         assert!(saw_download_in_retire.load(Ordering::SeqCst), "download must complete BEFORE retire fires");
         assert_eq!(le::u32(h.guest_slice(bo_guest_off + 4096, 4), 0), 0xdead_beef);
-        // Verify KGSL timestamp was biased by +1 (7 -> 8).
-        assert_eq!(dev.inner.lock().unwrap().submits[0].1, 8);
+        // The guest offset belongs in gpuaddr only. Native Turnip leaves kgsl_command_object.offset zero.
+        let submitted_guard = dev.inner.lock().unwrap();
+        let submitted = &submitted_guard.submits[0];
+        assert_eq!(submitted.1, 8); // KGSL timestamp was biased by +1 (7 -> 8).
+        assert_eq!(submitted.2[0].gpuaddr, bo_iova + 16);
+        assert_eq!(submitted.2[0].offset, 0);
+        assert_eq!(submitted.2[0].size, 16);
     }
 
     #[test]

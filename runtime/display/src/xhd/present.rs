@@ -176,6 +176,46 @@ enum Mode {
     Ahb,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LockError {
+    /// No reusable slot became available before the in-flight transaction deadline.
+    InFlightTimeout,
+    /// The compositor's release fence did not signal within RELEASE_WAIT_MS.
+    ReleaseFenceTimeout,
+    /// Polling the compositor's release fence failed with this errno.
+    ReleaseFencePoll(i32),
+    /// AHardwareBuffer_lock failed with this negative errno.
+    NativeLock(i32),
+}
+
+impl LockError {
+    fn describe(self, in_flight_wait: Duration) -> String {
+        match self {
+            Self::InFlightTimeout => format!("no AHB slot was released within {} ms", in_flight_wait.as_millis()),
+            Self::ReleaseFenceTimeout => {
+                format!("the compositor release fence did not signal within {RELEASE_WAIT_MS} ms")
+            }
+            Self::ReleaseFencePoll(errno) => format!("polling the compositor release fence failed ({errno})"),
+            Self::NativeLock(errno) => format!("AHardwareBuffer_lock failed ({errno})"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod lock_error_tests {
+    use super::LockError;
+    use std::time::Duration;
+
+    #[test]
+    fn lock_failure_descriptions_identify_the_failing_stage() {
+        let timeout = Duration::from_secs(1);
+        assert!(LockError::InFlightTimeout.describe(timeout).contains("AHB slot"));
+        assert!(LockError::ReleaseFenceTimeout.describe(timeout).contains("release fence"));
+        assert_eq!(LockError::NativeLock(-110).describe(timeout), "AHardwareBuffer_lock failed (-110)");
+        assert!(LockError::ReleaseFencePoll(-5).describe(timeout).contains("polling"));
+    }
+}
+
 struct Inner<B: Backend> {
     backend: B,
     mode: Mode,
@@ -195,6 +235,7 @@ struct Inner<B: Backend> {
     flight_waits: u64,
     late: u64,
     fence_waits: u64,
+    fence_timeouts: u64,
     in_flight_wait: Duration,
 }
 
@@ -227,6 +268,7 @@ impl<W: Layer, B: Backend> Present<W, B> {
                 flight_waits: 0,
                 late: 0,
                 fence_waits: 0,
+                fence_timeouts: 0,
                 in_flight_wait: IN_FLIGHT_WAIT,
             }),
             flights: Arc::new(Flights::default()),
@@ -237,6 +279,12 @@ impl<W: Layer, B: Backend> Present<W, B> {
     #[cfg(test)]
     pub(crate) fn set_in_flight_wait(&self, wait: Duration) {
         self.inner().in_flight_wait = wait;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_counters(&self) -> (u64, u64, u64, u64) {
+        let i = self.inner();
+        (i.flight_waits, i.late, i.fence_waits, i.fence_timeouts)
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner<B>> {
@@ -326,17 +374,18 @@ impl<W: Layer, B: Backend> Present<W, B> {
         i.backend.close();
         eprintln!(
             "oneios-display: display-present=ahb: {} posts, {completed} completed{}; locks that waited for a post in \
-             flight {} ({} past {} ms), for a release fence {}",
+             flight {} ({} past {} ms), for a release fence {} (timeouts {})",
             i.posts,
             if left > 0 { format!(", {left} still in flight at the end") } else { String::new() },
             i.flight_waits,
             i.late,
             i.in_flight_wait.as_millis(),
-            i.fence_waits
+            i.fence_waits,
+            i.fence_timeouts
         );
     }
 
-    fn lock_ahb(&self, i: &mut Inner<B>) -> Result<Locked, i32> {
+    fn lock_ahb(&self, i: &mut Inner<B>) -> Result<Locked, LockError> {
         // At most IN_FLIGHT transactions and only a slot that is neither on screen, deferred, nor in flight.
         let start = i.shown.map_or(0, |s| (s + 1) % SLOTS);
         let deadline = Instant::now() + i.in_flight_wait;
@@ -354,7 +403,7 @@ impl<W: Layer, B: Backend> Present<W, B> {
             if now >= deadline {
                 i.late += 1;
                 // Do not overwrite a buffer SurfaceFlinger still owns: fall back cleanly to the window path.
-                return Err(-libc::ETIMEDOUT);
+                return Err(LockError::InFlightTimeout);
             }
             f = self.flights.changed.wait_timeout(f, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
         };
@@ -364,12 +413,22 @@ impl<W: Layer, B: Backend> Present<W, B> {
         if let Some(fence) = fence {
             if !matches!(sys::poll_one(fence.as_fd(), libc::POLLIN, 0, false), Ok(r) if r != 0) {
                 i.fence_waits += 1;
-                let _ = sys::poll_one(fence.as_fd(), libc::POLLIN, RELEASE_WAIT_MS, true);
+                match sys::poll_one(fence.as_fd(), libc::POLLIN, RELEASE_WAIT_MS, true) {
+                    Ok(r) if r != 0 => {}
+                    Ok(_) => {
+                        i.fence_timeouts += 1;
+                        return Err(LockError::ReleaseFenceTimeout);
+                    }
+                    Err(e) => return Err(LockError::ReleaseFencePoll(-e.0)),
+                }
             }
         }
-        let bits = i.backend.lock(slot)?;
+        // AHardwareBuffer_lock is allowed to block while hardware is still using the buffer. We pass -1 there,
+        // which means this caller asserts that the release fence has already signalled. Never ignore a fence timeout:
+        // fall back to the window path rather than entering an unbounded native lock on a buffer still in use.
+        let bits = i.backend.lock(slot).map_err(LockError::NativeLock)?;
         if bits.is_null() {
-            return Err(-libc::EFAULT);
+            return Err(LockError::NativeLock(-libc::EFAULT));
         }
         i.locked = Some(slot);
         Ok(Locked {
@@ -466,7 +525,10 @@ impl<W: Layer, B: Backend> Layer for Present<W, B> {
         if matches!(i.mode, Mode::Ahb) {
             match self.lock_ahb(&mut i) {
                 Ok(b) => return Ok(b),
-                Err(e) => self.give_up(&mut i, format!("a buffer could not be locked ({e})")),
+                Err(error) => {
+                    let why = error.describe(i.in_flight_wait);
+                    self.give_up(&mut i, why);
+                }
             }
         }
         drop(i);

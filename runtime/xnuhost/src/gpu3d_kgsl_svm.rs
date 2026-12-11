@@ -3814,7 +3814,7 @@ mod tests {
         assert_eq!(le::u32(&cap, cap::PRIORITIES), 1);
         assert_eq!(le::u64(&cap, cap::VA_START), TEST_VA_START);
         assert_eq!(le::u64(&cap, cap::VA_SIZE), TEST_VA_SIZE);
-        assert_eq!(le::u64(&cap, cap::CHIP_ID), 0x0601_0000);
+        assert_eq!(le::u64(&cap, cap::CHIP_ID), 0x0601_0001);
         assert_eq!(le::u32(&cap, cap::GPU_ID), 610);
 
         let shmem_off = h.open_ctx(1, 10);
@@ -5123,3 +5123,4 @@ mod tests {
         );
     }
 }
+

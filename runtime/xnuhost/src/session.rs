@@ -661,8 +661,11 @@ pub fn main() -> i32 {
         // wrapper may or may not forward the unprefixed name on a given Android release.
         let public_name = b"android_set_application_target_sdk_version\0";
         let loader_name = b"__loader_android_set_application_target_sdk_version\0";
+        // SAFETY: RTLD_DEFAULT and the NUL-terminated public symbol name are valid arguments to dlsym; the
+        // returned pointer is only compared against null here and transmuted below after the ABI is established.
         let mut setter = unsafe { libc::dlsym(libc::RTLD_DEFAULT, public_name.as_ptr().cast()) };
         if setter.is_null() {
+            // SAFETY: as above, with Bionic's NUL-terminated __loader_ entry point.
             setter = unsafe { libc::dlsym(libc::RTLD_DEFAULT, loader_name.as_ptr().cast()) };
         }
         if !setter.is_null() {

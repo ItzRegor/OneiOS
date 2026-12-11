@@ -1,9 +1,10 @@
-# Build the Metal plug-in (NativeAdrenoMetal.bundle) on a macOS runner: Xcode's iPhoneOS SDK, the pins'
-# public sources, this tree's patches — no Apple image, no shared cache (the link uses the SDK's .tbd
+﻿# Build the Metal plug-in (NativeAdrenoMetal.bundle) on a macOS runner: Xcode's iPhoneOS SDK, the pins'
+# public sources, this tree's patches â€” no Apple image, no shared cache (the link uses the SDK's .tbd
 # stubs; the plug-in's shared-cache addresses come from userland/metal/hooks/<product>-<build>.json, which
 # is committed). Manual run only; download the artifact and stage it on the phone.
 #
 #   Actions -> metal-plugin -> Run workflow, target "iPhone18,2 24A446"
+# Push events have no target input: they intentionally build 24A446, matching the default kernel/image.
 #
 # What it builds, and why the flags: docs/gpu.md section 7, userland/metal/build.sh. The bundle's
 # oneios-target must be the guest's (the image set's build id), or `oneios-tool image tweaks` will not

@@ -1153,4 +1153,3 @@ mod tests {
         assert_eq!(watch::STOP_PATH_MS, 60_000);
     }
 }
-

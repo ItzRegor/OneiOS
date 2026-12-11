@@ -1505,4 +1505,3 @@ fn test_present_timeout_falls_back_to_window() {
         done(None);
     }
 }
-

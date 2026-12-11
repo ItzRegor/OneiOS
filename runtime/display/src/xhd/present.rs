@@ -558,4 +558,3 @@ impl<W: Layer, B: Backend> Drop for Present<W, B> {
         }
     }
 }
-

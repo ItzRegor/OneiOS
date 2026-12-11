@@ -1,5 +1,5 @@
-﻿# Build the Metal plug-in (NativeAdrenoMetal.bundle) on a macOS runner: Xcode's iPhoneOS SDK, the pins'
-# public sources, this tree's patches â€” no Apple image, no shared cache (the link uses the SDK's .tbd
+# Build the Metal plug-in (NativeAdrenoMetal.bundle) on a macOS runner: Xcode's iPhoneOS SDK, the pins'
+# public sources, this tree's patches — no Apple image, no shared cache (the link uses the SDK's .tbd
 # stubs; the plug-in's shared-cache addresses come from userland/metal/hooks/<product>-<build>.json, which
 # is committed). Manual run only; download the artifact and stage it on the phone.
 #

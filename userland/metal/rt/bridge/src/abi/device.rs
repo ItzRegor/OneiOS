@@ -140,10 +140,10 @@ pub fn open(loader: &str, cache: Option<&str>) -> Result<NmbDevice, String> {
         // SAFETY: physical was returned by this instance's Vulkan enumeration.
         let properties = unsafe { raw.get_physical_device_properties(physical.raw()) };
         let identity = format!(
-            "{name} [vendor={:#06x}, device={:#06x}, type={:?}, api={:#010x}, driver={:#010x}]",
+            "{name} [vendor={:#06x}, device={:#06x}, type={}, api={:#010x}, driver={:#010x}]",
             properties.vendor_id,
             properties.device_id,
-            properties.device_type,
+            properties.device_type.as_raw(),
             properties.api_version,
             properties.driver_version
         );

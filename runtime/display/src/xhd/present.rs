@@ -201,21 +201,6 @@ impl LockError {
     }
 }
 
-#[cfg(test)]
-mod lock_error_tests {
-    use super::LockError;
-    use std::time::Duration;
-
-    #[test]
-    fn lock_failure_descriptions_identify_the_failing_stage() {
-        let timeout = Duration::from_secs(1);
-        assert!(LockError::InFlightTimeout.describe(timeout).contains("AHB slot"));
-        assert!(LockError::ReleaseFenceTimeout.describe(timeout).contains("release fence"));
-        assert_eq!(LockError::NativeLock(-110).describe(timeout), "AHardwareBuffer_lock failed (-110)");
-        assert!(LockError::ReleaseFencePoll(-5).describe(timeout).contains("polling"));
-    }
-}
-
 struct Inner<B: Backend> {
     backend: B,
     mode: Mode,
@@ -556,5 +541,20 @@ impl<W: Layer, B: Backend> Drop for Present<W, B> {
             self.end_ahb(&mut i);
             i.mode = Mode::Window;
         }
+    }
+}
+
+#[cfg(test)]
+mod lock_error_tests {
+    use super::LockError;
+    use std::time::Duration;
+
+    #[test]
+    fn lock_failure_descriptions_identify_the_failing_stage() {
+        let timeout = Duration::from_secs(1);
+        assert!(LockError::InFlightTimeout.describe(timeout).contains("AHB slot"));
+        assert!(LockError::ReleaseFenceTimeout.describe(timeout).contains("release fence"));
+        assert_eq!(LockError::NativeLock(-110).describe(timeout), "AHardwareBuffer_lock failed (-110)");
+        assert!(LockError::ReleaseFencePoll(-5).describe(timeout).contains("polling"));
     }
 }
